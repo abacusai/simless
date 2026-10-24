@@ -22,6 +22,8 @@ struct XCProject {
         var exclusions: [String] = []
         var inclusions: [String] = []
         var files: [String] = []
+        /// Names of the Swift package products the target links, in the file's order.
+        var packageProducts: [String] = []
         var isUITests: Bool { productType.hasSuffix("bundle.ui-testing") }
     }
 
@@ -92,7 +94,8 @@ struct XCProject {
             let resolved = sdk(t)
             if resolved.assumed { notes.append("can't tell the SDKROOT of \(name) (conditional setting or xcconfig); assuming iOS") }
             targets[name] = Target(name: name, productType: t["product-type"] as? String ?? "",
-                                   sdkroot: resolved.value, sdkAssumed: resolved.assumed)
+                                   sdkroot: resolved.value, sdkAssumed: resolved.assumed,
+                                   packageProducts: (t["package-product-members"] as? [[String: Any]] ?? []).compactMap { $0["product-name"] as? String })
         }
         for p in json["packages"] as? [[String: Any]] ?? [] where p["kind"] as? String == "local" {
             if let path = p["path"] as? String { packages.append(path) }
