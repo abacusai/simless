@@ -30,36 +30,50 @@ enum UITestEngine {
     // MARK: - Targets
 
     /// UI test targets in the build (the .xctestrun's UI test bundles), with
-    /// their sources (synchronized folders, or a folder named like the target).
+    /// their sources: the target's synchronized folders, the files of its
+    /// Sources build phase, and the folder tests.uiSources names; failing all
+    /// three, a folder named like the target.
     static func targets(_ ws: Workspace, includingUnbuilt: Bool = false) -> [UITarget] {
-        var names = Set<String>()
-        if let file = ws.appXCTestRun(ui: true) {
-            names = Set(Workspace.testTargets(inXCTestRun: file)
-                .filter { $0["IsUITestBundle"] as? Bool == true }.compactMap { $0["BlueprintName"] as? String })
-        }
+        let names = builtTargetNames(ws)
         let json = ws.xcproject
         let pbx = json != nil ? "" : (try? String(contentsOfFile: "\(ws.root)/\(ws.config.project)/project.pbxproj", encoding: .utf8)) ?? ""
         let unbuilt = includingUnbuilt ? uiTestTargets(ws).subtracting(names) : []
         return (names.union(unbuilt)).sorted().map { name in
-            let configured = ws.config.tests?.uiSources?[name].map { ["\(ws.root)/\($0)"] } ?? []
-            var sources: [String] = []
-            var dirs = configured
-            if let json {
-                // Membership exceptions and explicitly listed files count, so an excluded file isn't a UI test.
-                let t = json.targets[name]
-                sources = json.swiftSources(of: name, projectDir: ws.projectDir)
-                if t?.folders.isEmpty ?? true, t?.files.isEmpty ?? true, t?.inclusions.isEmpty ?? true, configured.isEmpty { dirs = ["\(ws.projectDir)/\(name)"].filter { exists($0) } }
-            } else {
-                dirs = PBX.synchronizedFolders(target: name, pbx: pbx).map { "\(ws.projectDir)/\($0)" } + configured
-                if dirs.isEmpty { dirs = ["\(ws.projectDir)/\(name)"].filter { exists($0) } }
-            }
-            sources += dirs.flatMap { dir -> [String] in
-                guard let e = FileManager.default.enumerator(atPath: dir) else { return [] }
-                return e.compactMap { $0 as? String }.filter { $0.hasSuffix(".swift") }.map { "\(dir)/\($0)" }
-            }
+            let sources = sourceFiles(target: name, pbx: pbx, json: json, projectDir: ws.projectDir, root: ws.root,
+                                      uiSources: ws.config.tests?.uiSources?[name])
             // Kept even with no sources: a built or requested target that finds no tests is reported by `run`.
-            return UITarget(name: name, sources: Set(sources).sorted(), built: !unbuilt.contains(name))
+            return UITarget(name: name, sources: sources, built: !unbuilt.contains(name))
         }
+    }
+
+    /// The Swift files of one UI test target, as absolute paths.
+    static func sourceFiles(target: String, pbx: String, json: XCProject? = nil, projectDir: String, root: String, uiSources: String?) -> [String] {
+        let configured = uiSources.map { ["\(root)/\($0)"] } ?? []
+        var dirs = configured
+        var listed: [String]
+        if let json {
+            // Membership exceptions and explicitly listed files count, so an excluded file isn't a UI test.
+            listed = json.swiftSources(of: target, projectDir: projectDir)
+            let t = json.targets[target]
+            let hasFiles = !(t?.folders.isEmpty ?? true) || !listed.isEmpty
+            if !hasFiles && configured.isEmpty { dirs = ["\(projectDir)/\(target)"].filter { exists($0) } }
+        } else {
+            dirs = PBX.synchronizedFolders(target: target, pbx: pbx).map { "\(projectDir)/\($0)" } + configured
+            listed = PBX.sourceFiles(target: target, pbx: pbx).filter { $0.hasSuffix(".swift") }.map { "\(projectDir)/\($0)" }
+            if dirs.isEmpty && listed.isEmpty { dirs = ["\(projectDir)/\(target)"].filter { exists($0) } }
+        }
+        let found = dirs.flatMap { dir -> [String] in
+            guard let e = FileManager.default.enumerator(atPath: dir) else { return [] }
+            return e.compactMap { $0 as? String }.filter { $0.hasSuffix(".swift") }.map { "\(dir)/\($0)" }
+        }
+        return Set(found + listed).sorted()
+    }
+
+    /// The UI test bundles in the scheme's .xctestrun.
+    static func builtTargetNames(_ ws: Workspace) -> Set<String> {
+        guard let file = ws.appXCTestRun(ui: true) else { return [] }
+        return Set(Workspace.testTargets(inXCTestRun: file)
+            .filter { $0["IsUITestBundle"] as? Bool == true }.compactMap { $0["BlueprintName"] as? String })
     }
 
     /// Every UI test target in the project, built or not.
@@ -79,44 +93,52 @@ enum UITestEngine {
         return out
     }
 
-    /// Test methods per class, from the sources (XCTestCase subclasses).
-    static func tests(in target: UITarget) -> [TestID] { discover(target).tests }
-
-    /// Test methods of the classes whose superclass chain reaches XCTestCase in
-    /// the target's sources, as Xcode finds them, so a shared base class
-    /// (`class BaseUITestCase: XCTestCase`) counts. `skipped` names classes with
-    /// `test…` methods whose chain doesn't get there (a base class from another
-    /// module, say).
-    static func discover(_ target: UITarget) -> (tests: [TestID], skipped: [String]) {
-        var supers: [String: String] = [:]
-        var found: [(cls: String, method: String)] = []
+    /// Test methods per class, from the sources. A class runs tests when its
+    /// chain of superclasses, declared in any file of the target, reaches
+    /// XCTestCase. Its tests are the `func test...()` methods in its body, in
+    /// `extension <Class>` blocks in any file, and in its superclasses, as
+    /// XCTest runs inherited tests. A class with no such method yields none.
+    static func tests(in target: UITarget) -> [TestID] {
+        let decl = #/^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|open|internal|private|fileprivate|final)\s+)*/#
+        var superclass: [String: String] = [:]
+        var declared: [String] = []                // classes, in source order
+        var methods: [(type: String, name: String)] = []
         for file in target.sources {
             guard let text = try? String(contentsOfFile: file, encoding: .utf8) else { continue }
-            var cls: String?
+            var type: String?
             // Only what an iPhone simulator run would compile (see PlatformConditions).
             for line in PlatformConditions.activeLines(text) {
-                if let m = line.firstMatch(of: #/^(?:(?:final|open|public|internal|fileprivate|private)\s+|@\w+\s+)*class\s+(\w+)\s*:\s*(?:XCTest\.)?(\w+)\b/#) {
-                    cls = String(m.1)
-                    supers[String(m.1)] = String(m.2)
-                } else if line.firstMatch(of: #/^(?:(?:final|open|public|internal|fileprivate|private)\s+|@\w+\s+)*(?:struct|class|actor|enum|extension)\s/#) != nil {
-                    cls = nil
+                // A declaration at the top level, after its attributes and modifiers.
+                let rest = line.prefixMatch(of: decl).map { line[$0.range.upperBound...] } ?? line[...]
+                if let c = rest.firstMatch(of: #/^class\s+(\w+)\s*(?::\s*(?:\w+\.)?(\w+))?/#) {
+                    type = String(c.1)
+                    declared.append(String(c.1))
+                    if let s = c.2 { superclass[String(c.1)] = String(s) }
+                    continue
                 }
-                if let c = cls, let m = line.firstMatch(of: #/^\s+(?:@\w+\s+)*func\s+(test\w*)\s*\(\s*\)/#) {
-                    found.append((c, String(m.1)))
+                if let e = rest.firstMatch(of: #/^extension\s+(?:\w+\.)?(\w+)\b/#) { type = String(e.1); continue }
+                if rest.firstMatch(of: #/^(?:struct|enum|protocol|actor|func|var|let|typealias)\s/#) != nil { type = nil; continue }
+                if let t = type, let m = line.firstMatch(of: #/^\s+(?:@\w+\s+)*func\s+(test\w*)\s*\(\s*\)/#) {
+                    methods.append((t, String(m.1)))
                 }
             }
         }
-        func isTestCase(_ cls: String) -> Bool {
-            var c = cls, seen = Set<String>()
-            while let s = supers[c], seen.insert(c).inserted {
-                if s == "XCTestCase" { return true }
-                c = s
+        func ancestors(_ c: String) -> [String] {    // c first, up to XCTestCase; [] when it never gets there
+            var chain = [c]
+            while let s = superclass[chain.last!], chain.count < 64 {
+                if s == "XCTestCase" { return chain }
+                chain.append(s)
             }
-            return false
+            return []
         }
-        return (found.filter { isTestCase($0.cls) }.map { TestID(target: target.name, cls: $0.cls, method: $0.method) },
-                Set(found.map(\.cls).filter { !isTestCase($0) }).sorted())
+        var seen = Set<TestID>()
+        return declared.flatMap { c in
+            let chain = Set(ancestors(c))
+            return methods.filter { chain.contains($0.type) }.map { TestID(target: target.name, cls: c, method: $0.name) }
+        }.filter { seen.insert($0).inserted }
     }
+
+    static func discover(_ target: UITarget) -> (tests: [TestID], skipped: [String]) { (tests(in: target), []) }
 
     // MARK: - Build
 
@@ -245,10 +267,10 @@ enum UITestEngine {
     /// A target that is built or in the scheme, yet has no tests, must not pass quietly: a
     /// note, or an error when the command line named it. Returns the notes' targets.
     @discardableResult
-    static func reportEmpty(_ every: [UITarget], inScheme: Set<String>, filters: [String]) throws -> [String] {
+    static func reportEmpty(_ every: [UITarget], inScheme: Set<String>, filters: [String], noSources: (UITarget) -> String = { _ in "it has no Swift sources" }) throws -> [String] {
         var noted: [String] = []
         for target in every where (target.built || inScheme.contains(target.name)) && tests(in: target).isEmpty {
-            let why = target.sources.isEmpty ? "it has no Swift sources" : "no XCTestCase test methods in its \(target.sources.count) source file(s)"
+            let why = target.sources.isEmpty ? noSources(target) : "no XCTestCase test methods in its \(target.sources.count) source file(s)"
             if filters.contains(where: { $0 == target.name || $0.hasPrefix(target.name + "/") }) {
                 throw SimlessError("no UI tests found in \(target.name) (\(why))")
             }
@@ -277,7 +299,12 @@ enum UITestEngine {
         var named: [String] = []                    // ...and asked for by name
         var missing: [String] = []                  // in the scheme, yet not in the build: never fine
         let inScheme = Set(SimulatorLane.schemes(ws).filter { $0.value == ws.config.scheme }.keys)
-        try reportEmpty(every, inScheme: inScheme, filters: filters)
+        let json = ws.xcproject
+        let pbx = json != nil ? "" : (try? String(contentsOfFile: "\(ws.root)/\(ws.config.project)/project.pbxproj", encoding: .utf8)) ?? ""
+        try reportEmpty(every, inScheme: inScheme, filters: filters) { target in
+            missingSourcesReason(target: target.name, synchronized: json.map { $0.targets[target.name]?.folders ?? [] } ?? PBX.synchronizedFolders(target: target.name, pbx: pbx),
+                                 project: ws.config.project, projectDir: ws.projectDir, uiSources: ws.config.tests?.uiSources?[target.name])
+        }
         for target in every where !target.built {
             let wanted = filters.isEmpty || filters.contains { $0 == target.name || $0.hasPrefix(target.name + "/") }
             if !wanted { continue }
@@ -307,11 +334,7 @@ enum UITestEngine {
         for target in all {
             let wanted = filters.isEmpty || filters.contains { $0 == target.name || $0.hasPrefix(target.name + "/") }
             if !wanted { continue }
-            let (found, unreached) = discover(target)
-            if !unreached.isEmpty {
-                Log.info("note: \(target.name): the test methods of \(unreached.joined(separator: ", ")) don't run: no XCTestCase superclass found in the target's sources")
-            }
-            let asked = found.filter { id in
+            let asked = tests(in: target).filter { id in
                 filters.isEmpty || filters.contains { f in id.user == f || id.user.hasPrefix(f + "/") || f == target.name
                     || id.user == f.replacingOccurrences(of: "()", with: "") }
             }
@@ -324,6 +347,7 @@ enum UITestEngine {
             let ids = asked.filter { !skipped($0) }
             excluded += asked.filter { skipped($0) && markedTests[$0.user] == nil }.map(\.user)
             if ids.isEmpty { continue }
+            Log.step("\(target.name): \(ids.count) UI test(s) selected from \(target.sources.count) source file(s)")
             bundles[target.name] = try build(target, ws: ws)
             selected += ids
         }
@@ -338,6 +362,13 @@ enum UITestEngine {
                 return true
             }
             if !named.isEmpty { throw SimlessError("\(named[0]) is in a UI test target the scheme doesn't build, so it can't run here") }
+            if filters.isEmpty && !excluded.isEmpty {
+                throw SimlessError("every UI test is skipped: \(excluded.count) by --skip or tests.skip")
+            }
+            if filters.isEmpty {
+                let files = all.map { "\($0.name) (\($0.sources.count) Swift file(s))" }.joined(separator: ", ")
+                throw SimlessError("found no test methods in \(files): simless looks for `func test...()` in classes that inherit from XCTestCase, and in extensions of them")
+            }
             throw SimlessError("no UI tests match \(filters.joined(separator: " "))")
         }
 
@@ -448,6 +479,16 @@ enum UITestEngine {
         if !ok, let note = SimulatorBranches.note(ws) { print("  \(note)") }
         print("\(ok ? "PASSED" : "FAILED") in \(secs(t)) (screenshots of failures and logs: \(artifacts))")
         return ok
+    }
+
+    /// Why one UI test target has no source, and what to set.
+    static func missingSourcesReason(target: String, synchronized: [String], project: String, projectDir: String, uiSources: String?) -> String {
+        let setting = "set tests.uiSources in .simless.json to its folder, relative to the repository: {\"tests\": {\"uiSources\": {\"\(target)\": \"<folder>\"}}}"
+        if let folder = uiSources { return "tests.uiSources names \(folder), which holds no Swift file" }
+        if !synchronized.isEmpty {
+            return "no Swift file in its synchronized folders (\(synchronized.joined(separator: ", "))) or its Sources build phase in \(project); \(setting)"
+        }
+        return "no synchronized folder, no Swift file in its Sources build phase in \(project), and no folder \(projectDir)/\(target); \(setting)"
     }
 
     /// UI hosts are light (about 1.5 GB each) and mostly wait on the app, so up to
