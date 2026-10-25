@@ -645,7 +645,15 @@ func cmdReload(_ args: Args) throws {
         ? ws.changedSources()
         : args.positional.map { $0.hasPrefix("/") ? $0 : "\(FileManager.default.currentDirectoryPath)/\($0)" }
     let kit = "\(ws.root)/\(ws.config.kitFile)"
-    if files.isEmpty && slot.patch > 0 {
+    // A patch carries Swift code only: an added image set, a string catalog
+    // or a plist edit reaches the host through a full build.
+    let resources = args.positional.isEmpty ? BuildState.changedResources(ws) : []
+    if !resources.isEmpty {
+        let shown = resources.prefix(3).map { $0.hasPrefix(ws.root + "/") ? String($0.dropFirst(ws.root.count + 1)) : $0 }
+        Log.step("\(resources.count) resource file(s) changed since the last build (\(shown.joined(separator: ", "))\(resources.count > 3 ? ", ..." : "")): a patch can't carry them; full rebuild")
+        try cmdUp(args)
+        slot = try currentSlot(ws)
+    } else if files.isEmpty && slot.patch > 0 {
         // The edits were undone: the host still runs the last patch, so start it
         // again from the build, which is what the sources say now.
         Slots.stop(slot)

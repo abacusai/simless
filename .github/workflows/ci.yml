@@ -133,31 +133,31 @@ jobs:
         run: |
           simless() { "$GITHUB_WORKSPACE/.build/release/simless" "$@"; }
           sed -i '' 's/Button("Follow")/Button("Follow back")/' SimlessDemo/Screens/ProfileView.swift
-          simless reload --dry-run --render Profile | tee scope.txt
-          grep -q "would patch 2 file(s)" scope.txt
-          simless reload --render Profile --no-fallback | tee reload.txt
-          grep -q '"Follow back"' reload.txt
-          grep -q "stale until the next full build.*Tabs" reload.txt
-          simless reload --render Tabs --no-fallback | tee reload.txt
-          grep -q "also patched.*TabsView.swift" reload.txt
+          simless reload --dry-run --render Profile | tee "$RUNNER_TEMP/scope.txt"
+          grep -q "would patch 2 file(s)" "$RUNNER_TEMP/scope.txt"
+          simless reload --render Profile --no-fallback | tee "$RUNNER_TEMP/reload.txt"
+          grep -q '"Follow back"' "$RUNNER_TEMP/reload.txt"
+          grep -q "stale until the next full build.*Tabs" "$RUNNER_TEMP/reload.txt"
+          simless reload --render Tabs --no-fallback | tee "$RUNNER_TEMP/reload.txt"
+          grep -q "also patched.*TabsView.swift" "$RUNNER_TEMP/reload.txt"
           sed -i '' 's/Button("Follow back")/Button("Follow")/' SimlessDemo/Screens/ProfileView.swift
-          simless reload | tee reload.txt
-          grep -q "were undone" reload.txt
+          simless reload | tee "$RUNNER_TEMP/reload.txt"
+          grep -q "were undone" "$RUNNER_TEMP/reload.txt"
           # A build that fails in between: the host keeps the last one that worked,
           # and the reload after the fix renders the fix and says it's current.
           echo 'let simlessBroken: Int = "x"' >> SimlessDemo/Screens/LoginView.swift
-          if simless up --json > up.json; then exit 1; fi
-          grep -q '"current" : false' up.json
+          if simless up --json > "$RUNNER_TEMP/up.json"; then exit 1; fi
+          grep -q '"current" : false' "$RUNNER_TEMP/up.json"
           sed -i '' '$d' SimlessDemo/Screens/LoginView.swift
           sed -i '' 's/Text("Sign in").font/Text("Sign in again").font/' SimlessDemo/Screens/LoginView.swift
-          simless reload --render LoginView.Error | tee reload.txt
-          grep -q '"Sign in again"' reload.txt
-          simless reload --json --render LoginView.Error > reload.json
-          grep -q '"current" : true' reload.json
+          simless reload --render LoginView.Error | tee "$RUNNER_TEMP/reload.txt"
+          grep -q '"Sign in again"' "$RUNNER_TEMP/reload.txt"
+          simless reload --json --render LoginView.Error > "$RUNNER_TEMP/reload.json"
+          grep -q '"current" : true' "$RUNNER_TEMP/reload.json"
           sed -i '' 's/Text("Sign in again").font/Text("Sign in").font/' SimlessDemo/Screens/LoginView.swift
-          simless reload | tee reload.txt
-          grep -q "were undone" reload.txt
-          rm scope.txt reload.txt up.json reload.json
+          simless reload | tee "$RUNNER_TEMP/reload.txt"
+          grep -q "were undone" "$RUNNER_TEMP/reload.txt"
+          rm "$RUNNER_TEMP/scope.txt" "$RUNNER_TEMP/reload.txt" "$RUNNER_TEMP/up.json" "$RUNNER_TEMP/reload.json"
 
       - name: Demo app UI tests (native mode, unsigned)
         timeout-minutes: 10
