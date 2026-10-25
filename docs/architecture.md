@@ -181,7 +181,7 @@ Tests are spread over several hosts (`--jobs`) by their last durations. Each hos
 
 ## Calibration
 
-`simless calibrate` builds the app for the iOS Simulator, boots one dedicated simulator and launches the app there with the same `--simless-port` argument. The same SimlessKit then serves renders from real iOS, with the device's own safe areas and traits. For every fixture it renders on both, aligns the two accessibility trees by role, label and identifier (longest common subsequence), and reports elements present on only one side, and frames that differ by more than 2 pt. It's the only command that boots a simulator, and it deletes the device afterwards.
+`simless calibrate` builds the app for the iOS Simulator, boots one dedicated simulator and launches the app there with the same `--simless-port` argument. The same SimlessKit then serves renders from real iOS, with the device's own safe areas and traits. For every fixture it renders on both, aligns the two accessibility trees by role, label and identifier (longest common subsequence), and reports elements present on only one side, and frames that differ by more than 2 pt. Each side reads its first frame, so a screen that loads its data in a `.task` compares its loading state; `--settle <ms>` (or `settle` in `.simless.json`) gives each side that time before it reads the screen. It's the only command that boots a simulator, and it deletes the device afterwards.
 
 ## 5. SimlessAgent and its security model (dfi mode)
 
