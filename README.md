@@ -183,6 +183,8 @@ simless up [--no-tests] [--json]  build, prepare this worktree's host, start it,
 simless render <fixture|all>      accessibility tree + issues
       [--dark] [--device iphone|iphone-small|iphone-max|ipad] [--matrix] [--png <file|dir>] [--json]
       [--locale <lang>] [--text-size xs…xxxl|ax1…ax5] [--idiom phone] [--settle <ms>]
+simless start                     start this worktree's installed host if it's stopped, without a build, and print
+                                  {"slot","port","dir"} as JSON (`simless up` installs it first)
 simless act <fixture> <step>...   render a fixture, interact with it, then print the tree and issues
       steps: tap "<label|#id>"  type "<#id|label>" "<text>"  swipe up|down|left|right [on "<label|#id>"]
              longpress "<label|#id>"  wait <ms>  wait-for "<label|#id>" [as <role>]
