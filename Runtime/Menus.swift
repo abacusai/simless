@@ -98,7 +98,37 @@ enum Menus {
         for start in [UIAutomation.keyWindow?.hitTest(point, with: nil), Snapshotter.view(of: obj)] {
             if let start, openButtonMenu(from: start, at: point) { return true }
         }
+        // A SwiftUI Menu's real button can lag its element. Nothing refreshes the render window between requests, so when
+        // a line arrives above the button after the screen was laid out, the element moves and the button's view stays:
+        // measured 19 points apart (one line of text) for a 32 point button, so a tap at the element's centre fell 3
+        // points outside the button, the hit test answered the scroll view, and the menu never opened. The element is the
+        // truth of where a person sees the button: the menu control of its size that overlaps it is that button.
+        for window in UIAutomation.appWindows {
+            if let control = laggingMenuControl(in: window, element: obj.accessibilityFrame) {
+                let frame = control.convert(control.bounds, to: nil)
+                return openButtonMenu(from: control, at: CGPoint(x: frame.midX, y: frame.midY))
+            }
+        }
         return false
+    }
+
+    /// The enabled, visible menu button that has the tapped element's size and overlaps it most, or nil.
+    private static func laggingMenuControl(in root: UIView, element: CGRect) -> UIControl? {
+        guard !element.isEmpty else { return nil }
+        var best: (control: UIControl, area: CGFloat)?
+        func walk(_ view: UIView) {
+            if let c = view as? UIControl, c.showsMenuAsPrimaryAction, c.isEnabled, !c.isHidden, c.alpha > 0.01, c.window != nil {
+                let frame = c.convert(c.bounds, to: nil)
+                let shared = frame.intersection(element)
+                if !shared.isNull, abs(frame.width - element.width) < 2, abs(frame.height - element.height) < 2 {
+                    let area = shared.width * shared.height
+                    if area > (best?.area ?? 0) { best = (c, area) }
+                }
+            }
+            for sub in view.subviews { walk(sub) }
+        }
+        walk(root)
+        return best?.control
     }
 
     private static func openButtonMenu(from start: UIView, at point: CGPoint) -> Bool {
