@@ -142,8 +142,19 @@ enum UIAutomation {
                     hops += 1
                 }
             }
+            // A UIKit control can lag its element, as a menu's button can (Menus.openButtonMenu): when the tapped element's own
+            // control is not under the point, the touch goes where the control really is. The answer names the view the
+            // touch landed on, so a touch that did nothing can be explained.
+            var at = p
+            var how = "touch"
+            if count == 1, let target = Snapshotter.object(req), let control = Snapshotter.view(of: target) as? UIControl, control.window != nil {
+                let frame = control.convert(control.bounds, to: nil)
+                if !frame.isEmpty, !frame.contains(p) { at = CGPoint(x: frame.midX, y: frame.midY); how = "touch at its view" }
+            }
+            let landed = UIAutomation.appWindows.reversed().compactMap { $0.hitTest($0.convert(at, from: nil), with: nil) }.first
+            how += " on " + (landed.map { String(String(describing: type(of: $0)).suffix(48)) } ?? "nothing")
             for i in 0..<count {
-                if let e = Input.tap(at: p, duration: duration) { return ["ok": false, "error": e] }
+                if let e = Input.tap(at: at, duration: duration) { return ["ok": false, "error": e] }
                 if i + 1 < count { Input.spin(0.05) }
             }
             // A text view takes focus once its tap recognizer has waited out a
@@ -154,7 +165,7 @@ enum UIAutomation {
                 _ = field.becomeFirstResponder()
                 Input.spin(0.03)
             }
-            return ["ok": true, "how": "touch"]
+            return ["ok": true, "how": how]
         case "ui.drag":
             let from = req["from"] as? [Double] ?? [0, 0], to = req["to"] as? [Double] ?? [0, 0]
             let e = Input.drag(from: CGPoint(x: from[0], y: from[1]), to: CGPoint(x: to[0], y: to[1]),
