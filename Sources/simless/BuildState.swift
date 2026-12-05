@@ -45,9 +45,27 @@ enum BuildState {
         return out.sorted()
     }
 
-    /// The inputs as they are now.
+    /// The record's name for the settings a build was made with. Not a path: no file can have it.
+    static let settingsKey = "(the build's settings)"
+
+    /// The settings the caller gives every build, beyond the project's own: the xcconfig Xcode is told to apply to every
+    /// target (XCODE_XCCONFIG_FILE, by its content). nil when there are none.
+    /// A build is the files it was built from and these: the same files built with other flags are another build (an
+    /// app built without coverage instrumentation writes no coverage, whatever its sources say).
+    static func settings(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Entry? {
+        var parts: [String] = []
+        if let file = environment["XCODE_XCCONFIG_FILE"], !file.isEmpty {
+            parts.append("xcconfig:" + (Workspace.digest(file) ?? "unreadable:\(file)"))
+        }
+        if parts.isEmpty { return nil }
+        return Entry(size: 0, mtime: 0, digest: parts.joined(separator: ";"), ctime: nil, inode: nil)
+    }
+
+    /// The inputs as they are now: every file the build can read, and the settings it is given.
     static func current(_ ws: Workspace, previous: [String: Entry] = [:]) -> [String: Entry] {
-        entries(inputs(ws), previous: previous)
+        var out = entries(inputs(ws), previous: previous)
+        if let settings = settings() { out[settingsKey] = settings }
+        return out
     }
 
     /// Each file's size, times and content digest. The digest decides whether a

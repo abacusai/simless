@@ -72,4 +72,25 @@ final class BuildStateTests: XCTestCase {
         XCTAssertFalse(BuildState.onlyPackageCode(["\(pkg)/Sources/A/Localizable.xcstrings"], packageDirs: [pkg + "/"]))
         XCTAssertFalse(BuildState.onlyPackageCode(["/w/App/App.swift"], packageDirs: [pkg]))
     }
+
+    /// The same files built with other settings are another build: a record made without the caller's xcconfig, or with
+    /// another one, is not current for a build that is given it.
+    func testABuildMadeWithOtherSettingsIsNotCurrent() throws {
+        try "struct A {}\n".write(toFile: "\(dir!)/src/A.swift", atomically: true, encoding: .utf8)
+        let files = BuildState.entries(["\(dir!)/src/A.swift"])
+        let coverage = "\(dir!)/coverage.xcconfig"
+        try "OTHER_SWIFT_FLAGS = $(inherited) -profile-generate\n".write(toFile: coverage, atomically: true, encoding: .utf8)
+        let with = { (env: [String: String]) -> [String: BuildState.Entry] in
+            var out = files
+            if let settings = BuildState.settings(env) { out[BuildState.settingsKey] = settings }
+            return out
+        }
+        let plain = with([:]), instrumented = with(["XCODE_XCCONFIG_FILE": coverage])
+        XCTAssertNil(BuildState.settings([:]), "no settings of the caller's: nothing is recorded, so earlier records stay current")
+        XCTAssertEqual(BuildState.changed(from: instrumented, to: with(["XCODE_XCCONFIG_FILE": coverage])), [])
+        XCTAssertEqual(BuildState.changed(from: plain, to: instrumented), [BuildState.settingsKey], "built without the xcconfig")
+        XCTAssertEqual(BuildState.changed(from: instrumented, to: plain), [BuildState.settingsKey], "built with an xcconfig this build is not given")
+        try "OTHER_SWIFT_FLAGS = $(inherited)\n".write(toFile: coverage, atomically: true, encoding: .utf8)
+        XCTAssertEqual(BuildState.changed(from: instrumented, to: with(["XCODE_XCCONFIG_FILE": coverage])), [BuildState.settingsKey], "the xcconfig's content changed")
+    }
 }
