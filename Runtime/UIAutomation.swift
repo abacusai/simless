@@ -153,6 +153,22 @@ enum UIAutomation {
             }
             let landed = UIAutomation.appWindows.reversed().compactMap { $0.hitTest($0.convert(at, from: nil), with: nil) }.first
             how += " on " + (landed.map { String(String(describing: type(of: $0)).suffix(48)) } ?? "nothing")
+            // A navigation bar's button (Back, a bar item): its action is sent directly. A synthesized touch reached the real
+            // Back button of a stack inside a sheet and nothing was popped (4 December 2026, the touch reported as landing on
+            // _UIButtonBarButton), as the keyboard toolbar's buttons above are activated directly.
+            if count == 1, duration < 0.3,
+               let bar = sequence(first: landed, next: { $0?.superview }).compactMap({ $0 as? UIControl }).first(where: { String(describing: type(of: $0)).contains("ButtonBarButton") }),
+               bar.isEnabled, bar.responds(to: #selector(UIControl.sendActions(for:))) {
+                // Only when something is registered for the event; otherwise the normal touch below runs.
+                let registered = bar.allControlEvents
+                let event: UIControl.Event? = registered.contains(.primaryActionTriggered) ? .primaryActionTriggered
+                    : registered.contains(.touchUpInside) ? .touchUpInside : nil
+                if let event {
+                    bar.sendActions(for: event)
+                    Input.spin(0.03)
+                    return ["ok": true, "how": "bar button's action"]
+                }
+            }
             for i in 0..<count {
                 if let e = Input.tap(at: at, duration: duration) { return ["ok": false, "error": e] }
                 if i + 1 < count { Input.spin(0.05) }
