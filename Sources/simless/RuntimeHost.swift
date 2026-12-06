@@ -70,6 +70,10 @@ enum RuntimeHost {
         if let original = try? String(contentsOfFile: "\(slot.dir)/original-id.txt", encoding: .utf8) {
             env["SIMLESS_ORIGINAL_BUNDLE_ID"] = original
         }
+        // A test host looks like a test run to libraries that check the environment, as it does
+        // under Xcode. Without it swift-dependencies and IssueReporting (`isTesting`) use live
+        // dependency values and tests share the real UserDefaults.
+        if slot.kind != nil { env["XCTestBundlePath"] = "\(slot.dir)/Simless.xctest" }
         if Native.isNative(slot) { env.merge(Native.environment(slot)) { $1 } }
         if let ws = try? Workspace.load(at: slot.worktree), let network = networkPolicy(ws, testHost: slot.kind != nil) {
             env["SIMLESS_NETWORK"] = network
