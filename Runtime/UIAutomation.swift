@@ -489,6 +489,26 @@ enum Snapshotter {
             return CGRect(x: f.minX - origin.x, y: f.minY - origin.y, width: f.width, height: f.height)
         }
 
+        // The views of the presentation chain, from each window's root (layer 0) up to its topmost presented screen:
+        // an element's layer says which presented screen holds it, so a caller can read the top screen alone.
+        var presented: [UIView] = []
+        for window in UIAutomation.appWindows {
+            var vc = window.rootViewController
+            var i = 0
+            while let cur = vc, i < 20 {
+                if let v = cur.viewIfLoaded { presented.append(v) }
+                vc = cur.presentedViewController
+                i += 1
+            }
+        }
+        func layerOf(_ obj: NSObject) -> Int {
+            guard presented.count > 1, let view = Snapshotter.view(of: obj) else { return 0 }
+            for i in stride(from: presented.count - 1, through: 1, by: -1) where view.isDescendant(of: presented[i]) {
+                return presented[..<i].filter { $0.window === presented[i].window }.count
+            }
+            return 0
+        }
+
         // Inside an element's automationElements: XCUITest sees these, VoiceOver
         // (and so the accessibility audit) doesn't.
         var automationDepth = 0
@@ -517,6 +537,8 @@ enum Snapshotter {
             n["selected"] = traits.contains(.selected) || ((obj as? UIControl)?.isSelected ?? false)
             n["hittable"] = Hit.isHittable(obj, frame: f, window: windowBounds)
             if automationDepth > 0 { n["automationOnly"] = true }
+            let layer = layerOf(obj)
+            if layer > 0 { n["layer"] = layer }
             nodes.append(n)
             refs.append(obj)
             return nodes.count - 1
