@@ -10,7 +10,7 @@ import Foundation
 /// presses, waiting for the app to settle), in the render host's own canvas.
 enum Act {
     enum Step {
-        case tap(String), type(String, String), swipe(String, on: String?), longPress(String), wait(Double)
+        case tap(String), type(String, String), swipe(String, on: String?), longPress(String), wait(Double), waitFor(String, role: String?)
 
         var text: String {
             switch self {
@@ -19,6 +19,7 @@ enum Act {
             case .swipe(let d, let on): "swipe \(d)" + (on.map { " on \"\($0)\"" } ?? "")
             case .longPress(let t): "longpress \"\(t)\""
             case .wait(let ms): "wait \(Int(ms)) ms"
+            case .waitFor(let query, let role): "wait for \(role.map { "\($0) " } ?? "")\"\(query)\""
             }
         }
     }
@@ -27,6 +28,7 @@ enum Act {
         simless act <fixture> <step>...   steps run in order, then the screen is printed
           tap "<label or #id>"            type "<#id or label>" "<text>"       longpress "<label or #id>"
           swipe up|down|left|right [on "<label or #id>"]                      wait <ms>
+          wait-for "<label or #id>" [as <role>]   wait up to 10 seconds for that exact label or id
         """
 
     static func parse(_ words: [String]) throws -> [Step] {
@@ -48,6 +50,11 @@ enum Act {
                 var on: String?
                 if i < words.count, words[i].lowercased() == "on" { i += 1; on = try next("swipe on: the element") }
                 steps.append(.swipe(dir, on: on))
+            case "wait-for":
+                let query = try next("wait-for: the element")
+                var role: String?
+                if i < words.count, words[i].lowercased() == "as" { i += 1; role = try next("wait-for as: the role") }
+                steps.append(.waitFor(query, role: role))
             case "wait":
                 guard let ms = Double(try next("wait: milliseconds")) else { throw SimlessError("wait takes milliseconds") }
                 steps.append(.wait(ms))
@@ -85,11 +92,21 @@ enum Act {
                                     textSize: options.textSize, idiom: options.idiom, settle: options.settle)
         let mounted = try client.call(render)
         guard mounted["ok"] as? Bool == true else { throw Render.failure(mounted) }
+        render["cmd"] = "tree"
+        // What the steps changed, on screen (see Render.held). `wait-for` reads the same tree `act` prints.
+        func readTree(image: Bool = false) throws -> [String: Any] {
+            render["image"] = image
+            _ = try? client.call(["cmd": "ui.update"])
+            let tree = try client.call(render)
+            guard tree["ok"] as? Bool != false else { throw SimlessError(tree["error"] as? String ?? "couldn't read the screen") }
+            return tree
+        }
         var failed: String?
         var lines = ["\(fixture) · act"]
+        var settled = false
         for step in steps {
             do {
-                let how = try perform(step, client: client, canvas: c)
+                let how = try perform(step, client: client, canvas: c, settled: &settled) { try readTree() }
                 lines.append("  ✓ \(step.text)" + (how.map { " (\($0))" } ?? ""))
             } catch {
                 lines.append("  ✗ \(step.text): \(error)")
@@ -97,11 +114,7 @@ enum Act {
                 break
             }
         }
-        render["cmd"] = "tree"
-        render["image"] = options.pngPath != nil
-        // What the steps changed, on screen (see Render.held).
-        _ = try? client.call(["cmd": "ui.update"])
-        var tree = try client.call(render)
+        var tree = try readTree(image: options.pngPath != nil)
         let inside = nested((try? client.call(["cmd": "ui.snapshot"])) ?? [:])
         if options.json { tree["nested"] = inside.map { ["inside": $0.outer, "elements": $0.parts] } }
         var (text, _) = try Render.format(tree, fixture: fixture, options: options, canvas: c)
@@ -117,28 +130,63 @@ enum Act {
         if let failed { throw SimlessError("step failed: \(failed)") }
     }
 
-    /// Does one step; returns how, when it's worth saying.
-    private static func perform(_ step: Step, client: LineClient, canvas c: Render.Canvas) throws -> String? {
+    /// How long a step waits for its target.
+    static let stepTimeout: Duration = .seconds(10)
+
+    /// Names for an error that lists what's on screen, each once, at most twelve.
+    static func listed(_ names: [String]) -> String {
+        var seen = Set<String>()
+        return names.filter { seen.insert($0).inserted }.prefix(12).joined(separator: ", ")
+    }
+
+    /// Does one step; returns how, when it's worth saying. `settled` carries whether the screen was last
+    /// seen idle from one step to the next.
+    private static func perform(_ step: Step, client: LineClient, canvas c: Render.Canvas, settled: inout Bool,
+                                readTree: () throws -> [String: Any]) throws -> String? {
         func call(_ req: [String: Any]) throws -> [String: Any] {
             let r = try client.call(req)
             guard r["ok"] as? Bool != false else { throw SimlessError(r["error"] as? String ?? "failed") }
             return r
         }
-        func settle() { _ = try? client.call(["cmd": "ui.idle", "timeout": 2.0]) }
+        func settle() {
+            let r = try? client.call(["cmd": "ui.idle", "timeout": 2.0])
+            settled = r?["settled"] as? Bool == true
+            if let r, !settled { Log.info("  note: still busy after 2 s (\(r["busy"] as? String ?? "")); going on") }
+        }
         func target(_ query: String) throws -> (node: [String: Any], generation: Int) {
-            let snap = try call(["cmd": "ui.snapshot"])
-            let nodes = snap["nodes"] as? [[String: Any]] ?? []
-            let generation = snap["generation"] as? Int ?? 0
-            guard let n = find(query, in: nodes) else {
-                let labels = nodes.compactMap { n -> String? in
+            var readiness = Readiness(idleSettled: settled)
+            let deadline = ContinuousClock.now + stepTimeout
+            var snap: [String: Any], node: [String: Any]?, ready: Bool
+            repeat {
+                snap = try call(["cmd": "ui.snapshot"])
+                node = find(query, in: snap["nodes"] as? [[String: Any]] ?? [])
+                ready = readiness.observe(node)
+                if ready || ContinuousClock.now >= deadline { break }
+                Thread.sleep(forTimeInterval: 0.05)
+            } while true
+            guard let node else {
+                let nodes = snap["nodes"] as? [[String: Any]] ?? []
+                let some = listed(nodes.compactMap { n in
                     guard n["hittable"] as? Bool == true else { return nil }
-                    return (n["label"] as? String).map { "\"\($0)\"" } ?? (n["id"] as? String).map { "#\($0)" }
-                }
-                var seen = Set<String>()
-                let some = labels.filter { seen.insert($0).inserted }.prefix(12).joined(separator: ", ")
+                    return (n["label"] as? String).map(Render.quoted) ?? (n["id"] as? String).map { "#\($0)" }
+                })
                 throw SimlessError("nothing on screen matches \"\(query)\"" + (some.isEmpty ? "" : "; on screen: \(some)"))
             }
-            return (n, generation)
+            if !ready { Log.info("  note: \"\(query)\" was still moving after \(stepTimeout); acting anyway") }
+            return (node, snap["generation"] as? Int ?? 0)
+        }
+        func waitFor(_ query: String, role: String?) throws {
+            var sightings = Sightings(query: query, role: role, needed: settled ? 1 : 2)
+            let deadline = ContinuousClock.now + stepTimeout
+            var nodes: [[String: Any]]
+            repeat {
+                nodes = try readTree()["nodes"] as? [[String: Any]] ?? []
+                if sightings.observe(nodes) { return }
+                if ContinuousClock.now >= deadline { break }
+                Thread.sleep(forTimeInterval: 0.05)
+            } while true
+            let some = listed(nodes.compactMap { n in (n["label"] as? String).map { "\(n["role"] as? String ?? "element") \(Render.quoted($0))" } })
+            throw SimlessError("no \(role ?? "element") \"\(query)\" after \(stepTimeout); on screen: \(some)")
         }
         func center(_ n: [String: Any]) -> (Double, Double) {
             let f = n["frame"] as? [Double] ?? [0, 0, 0, 0]
@@ -174,10 +222,59 @@ enum Act {
             _ = try call(["cmd": "ui.swipe", "x": x, "y": y, "dx": dx, "dy": dy, "width": w, "height": h, "velocity": 1000.0])
             settle()
             return nil
+        case .waitFor(let query, let role):
+            try waitFor(query, role: role)
+            return nil
         case .wait(let ms):
             Thread.sleep(forTimeInterval: ms / 1000)
             settle()
             return nil
+        }
+    }
+
+    /// When a step's target is ready to act on, judged from successive snapshots. A target found on a
+    /// screen the last step left idle is ready at once, since SwiftUI controls take a tap by accessibility
+    /// activation wherever they're drawn. Otherwise it must sit in the same place in two snapshots in a
+    /// row, so a touch doesn't land where a UIKit control was. Idle detection can't see motion SwiftUI
+    /// draws frame by frame, so a UIKit control under such motion can still be touched mid-move; that gap
+    /// belongs in `Idle`, not here.
+    struct Readiness {
+        let idleSettled: Bool
+        private var first = true
+        private var previous: [Double]?
+
+        init(idleSettled: Bool) { self.idleSettled = idleSettled }
+
+        /// Takes the target as one snapshot found it (nil when it wasn't there) and says whether it's ready.
+        mutating func observe(_ node: [String: Any]?) -> Bool {
+            let frame = node?["frame"] as? [Double]
+            defer { (first, previous) = (false, frame) }
+            guard node != nil else { return false }
+            return (first && idleSettled) || (frame != nil && frame == previous)
+        }
+    }
+
+    /// Whether `wait-for` has seen its target: the exact label or `#id`, with the role when given. Unlike
+    /// `tap`, it doesn't take part of a label or ignore case, because callers check the printed tree for
+    /// the exact text. After a step that didn't settle, it needs two trees in a row, so a screen passing
+    /// through doesn't count.
+    struct Sightings {
+        let query: String
+        let role: String?
+        let needed: Int
+        private var count = 0
+
+        init(query: String, role: String?, needed: Int) { (self.query, self.role, self.needed) = (query, role, needed) }
+
+        func matches(_ n: [String: Any]) -> Bool {
+            if let role, n["role"] as? String != role { return false }
+            if query.hasPrefix("#") { return n["id"] as? String == String(query.dropFirst()) }
+            return n["label"] as? String == query || n["id"] as? String == query
+        }
+
+        mutating func observe(_ nodes: [[String: Any]]) -> Bool {
+            count = nodes.contains(where: matches) ? count + 1 : 0
+            return count >= needed
         }
     }
 
