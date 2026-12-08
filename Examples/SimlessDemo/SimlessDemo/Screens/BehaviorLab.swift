@@ -16,6 +16,7 @@ struct BehaviorLab: View {
         case "gestures-scroll": ScrollView { GesturePrecedenceLab() }
         case "combined": CombinedElementLab()
         case "chart": ScrollingChartLab()
+        case "drag": SwipeCardLab()
         case "stepper": StepperLab()
         case "list": LongListLab()
         case "menu": SubmenuLab()
@@ -56,6 +57,25 @@ struct GesturePrecedenceLab: View {
         .background(.yellow.opacity(0.2))
         .contentShape(Rectangle())
         .onTapGesture { outer += 1 }
+    }
+}
+
+/// A card that a SwiftUI DragGesture turns over, the way a game reads a swipe.
+struct SwipeCardLab: View {
+    @State private var swiped = "none"
+
+    var body: some View {
+        Text("swiped \(swiped)")
+            .accessibilityIdentifier("lab.swiped")
+            .frame(maxWidth: .infinity, minHeight: 300)
+            .background(.blue.opacity(0.2))
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("lab.card")
+            .gesture(DragGesture(minimumDistance: 20).onEnded { value in
+                swiped = value.translation.width > 0 ? "right" : "left"
+            })
+            .padding()
     }
 }
 

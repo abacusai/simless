@@ -69,6 +69,18 @@ final class BehaviorUITests: XCTestCase {
         XCTAssertEqual(counts.label, "inner 0 · outer 1")
     }
 
+    /// A swipe reaches a SwiftUI DragGesture, not only a scroll view's pan.
+    @MainActor
+    func testASwipeReachesADragGesture() throws {
+        let app = launch("drag")
+        let card = app.descendants(matching: .any)["lab.card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        card.swipeRight()
+        XCTAssertEqual(card.label, "swiped right")
+        card.swipeLeft()
+        XCTAssertEqual(card.label, "swiped left")
+    }
+
     /// `.accessibilityElement(children: .combine)` keeps the children's identifiers findable.
     @MainActor
     func testACombinedElementsChildIdentifierIsFound() throws {

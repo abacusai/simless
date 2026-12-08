@@ -94,14 +94,30 @@ static BOOL touchDebug(void) {
     return on;
 }
 
-/// Whether the touches being sent are a swipe (see simless_touch_set_swipe).
-static BOOL swiping;
+/// The direction of the swipe being sent, or zero (see simless_touch_set_swipe).
+static CGVector swipe;
 
 /// Set around a swipe. On macOS 15, and with the iOS 27 SDK, a touch given the
 /// gesture container's recognizers goes to SwiftUI's responder gesture even
 /// where a scroll view should take it (a scrollable chart then never scrolls),
-/// so a swipe gets only the views' own recognizers, the scroll view's pan among them.
-void simless_touch_set_swipe(BOOL swipe) { swiping = swipe; }
+/// so a swipe along a scroll view that can scroll that way gets only the views'
+/// own recognizers, the scroll view's pan among them. Any other swipe keeps the
+/// container's, which a SwiftUI DragGesture needs.
+void simless_touch_set_swipe(double dx, double dy) { swipe = CGVectorMake(dx, dy); }
+
+/// Whether a scroll view at or above `view` can scroll along `direction`.
+static BOOL simless_scrolls_along(UIView *view, CGVector direction) {
+    for (UIView *v = view; v != nil; v = v.superview) {
+        if (![v isKindOfClass:UIScrollView.class]) continue;
+        UIScrollView *sv = (UIScrollView *)v;
+        if (!sv.scrollEnabled) continue;
+        UIEdgeInsets inset = sv.adjustedContentInset;
+        BOOL across = sv.contentSize.width + inset.left + inset.right > sv.bounds.size.width + 0.5;
+        BOOL down = sv.contentSize.height + inset.top + inset.bottom > sv.bounds.size.height + 0.5;
+        if ((direction.dx != 0 && across) || (direction.dy != 0 && down)) return YES;
+    }
+    return NO;
+}
 
 /// Why the last touch failed (an exception UIKit threw), or NULL.
 static char *lastError;
@@ -184,7 +200,8 @@ static BOOL simless_touch_unguarded(UIWindow *window, CGPoint point, int phase) 
     // test, and the touch carries the recognizers from there up.
     if (p == UITouchPhaseBegan) {
         NSString *found = @"no hit test";
-        if (swiping) found = @"a swipe: the views' recognizers";
+        if ((swipe.dx != 0 || swipe.dy != 0) && simless_scrolls_along(current.view, swipe))
+            found = @"a swipe along a scroll view: the views' recognizers";
         else if ([window respondsToSelector:@selector(_hitTestWithContext:)]
             && [event respondsToSelector:@selector(_addGestureRecognizersFromContainer:toTouch:)]) {
             // Asked of the view under the finger (and up), in its own coordinates.
