@@ -103,4 +103,19 @@ final class ActTests: XCTestCase {
         XCTAssertFalse(sightings.observe(score))
         XCTAssertTrue(sightings.observe(score))
     }
+
+    func testAScreenStaysSettledOnlyWhenWaitForFoundItAtOnce() {
+        let score: [[String: Any]] = [["role": "text", "label": "94%", "id": "score"]]
+        var atOnce = Act.Sightings(query: "#score", role: nil, needed: 1)
+        XCTAssertTrue(atOnce.observe(score))
+        XCTAssertTrue(atOnce.leavesScreenSettled)
+        var later = Act.Sightings(query: "#score", role: nil, needed: 1)
+        XCTAssertFalse(later.observe([]))
+        XCTAssertTrue(later.observe(score))
+        XCTAssertFalse(later.leavesScreenSettled, "the screen changed after it settled")
+        var afterBusy = Act.Sightings(query: "#score", role: nil, needed: 2)
+        XCTAssertFalse(afterBusy.observe(score))
+        XCTAssertTrue(afterBusy.observe(score))
+        XCTAssertFalse(afterBusy.leavesScreenSettled, "it wasn't settled to begin with")
+    }
 }

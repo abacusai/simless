@@ -181,7 +181,10 @@ enum Act {
             var nodes: [[String: Any]]
             repeat {
                 nodes = try readTree()["nodes"] as? [[String: Any]] ?? []
-                if sightings.observe(nodes) { return }
+                if sightings.observe(nodes) {
+                    settled = sightings.leavesScreenSettled
+                    return
+                }
                 if ContinuousClock.now >= deadline { break }
                 Thread.sleep(forTimeInterval: 0.05)
             } while true
@@ -263,6 +266,7 @@ enum Act {
         let role: String?
         let needed: Int
         private var count = 0
+        private var looks = 0
 
         init(query: String, role: String?, needed: Int) { (self.query, self.role, self.needed) = (query, role, needed) }
 
@@ -273,9 +277,14 @@ enum Act {
         }
 
         mutating func observe(_ nodes: [[String: Any]]) -> Bool {
+            looks += 1
             count = nodes.contains(where: matches) ? count + 1 : 0
             return count >= needed
         }
+
+        /// A target found on the first look means nothing changed since the
+        /// screen last settled; any later find means it changed after that.
+        var leavesScreenSettled: Bool { needed == 1 && looks == 1 }
     }
 
     /// Controls inside an element that reads as one (a button in a card that is
