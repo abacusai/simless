@@ -274,6 +274,8 @@ jobs:
 
 `simless test` exits non-zero on any failed, crashed or missing test, and its results files are plain JSON for a report step. A runner without a login session (a LaunchDaemon, SSH) works too, because hosts render without a window server.
 
+Set `SIMLESS_COVERAGE_DIR=<dir>` to have render hosts write their coverage profiles (`.profraw`, plus the host's `executable` path) into `<dir>/<slot>`, so a CI job can merge them with its simulator coverage.
+
 ### Using simless as a merge check
 
 `simless test` exits 0 only when every selected test ran and passed. It exits non-zero when a test failed, crashed, ran out of time or never ran, when an id in the selection matches no test (`--allow-missing` lets that through), and when a test target the run had to cover produced no tests. For `simless test all` those are the app scheme's unit test targets and every local package's test targets. Tests marked simulator-only, `--skip`ped ones and those in a UI test target the scheme doesn't build are listed, but they don't count against the run.

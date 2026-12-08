@@ -303,6 +303,13 @@ enum Native {
         let exe = executable(try app(slot))
         var env: [String: String] = [:]
         let mine = ProcessInfo.processInfo.environment
+        if let root = mine["SIMLESS_COVERAGE_DIR"] {
+            let directory = URL(fileURLWithPath: root).appendingPathComponent(slot.slotID)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try exe.write(to: directory.appendingPathComponent("executable"), atomically: true, encoding: .utf8)
+            // Continuous mode keeps counters readable while the render host is still running.
+            env["LLVM_PROFILE_FILE"] = directory.appendingPathComponent("%p-%m%c.profraw").path
+        }
         for key in ["USER", "LOGNAME", "SHELL", "LANG", "SIMLESS_PERMISSIONS", "SIMLESS_DYNAMIC_TYPE"] { env[key] = mine[key] }
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         for (k, v) in environment(slot) { env[k] = v }
