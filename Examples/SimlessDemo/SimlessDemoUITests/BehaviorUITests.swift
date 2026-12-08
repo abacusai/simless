@@ -81,6 +81,19 @@ final class BehaviorUITests: XCTestCase {
         XCTAssertEqual(card.label, "swiped left")
     }
 
+    /// Inside a horizontal ScrollView a sideways swipe scrolls instead of reaching
+    /// the card's DragGesture, as it does in the iOS 27 simulator.
+    @MainActor
+    func testASwipeAlongAScrollViewScrollsPastADragGesture() throws {
+        let app = launch("drag-scroll")
+        let card = app.descendants(matching: .any)["lab.card"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        let before = card.frame.minX
+        card.swipeLeft()
+        XCTAssertEqual(card.label, "swiped none")
+        XCTAssertLessThan(card.frame.minX, before - 50, "the scroll view didn't scroll")
+    }
+
     /// `.accessibilityElement(children: .combine)` keeps the children's identifiers findable.
     @MainActor
     func testACombinedElementsChildIdentifierIsFound() throws {

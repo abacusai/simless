@@ -17,6 +17,7 @@ struct BehaviorLab: View {
         case "combined": CombinedElementLab()
         case "chart": ScrollingChartLab()
         case "drag": SwipeCardLab()
+        case "drag-scroll": ScrollView(.horizontal) { HStack { SwipeCardLab().frame(width: 320); Color.gray.opacity(0.2).frame(width: 900) } }
         case "stepper": StepperLab()
         case "list": LongListLab()
         case "menu": SubmenuLab()
