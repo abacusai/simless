@@ -255,6 +255,29 @@ func withLock<T>(_ name: String, _ body: () throws -> T) throws -> T {
     return try body()
 }
 
+/// A flock on one file, shared or exclusive, that can be held across calls. Not inherited by child processes
+/// (so a lingering build service never keeps it), released on `unlock` or when the object goes away.
+final class FileLock {
+    private var fd: Int32
+
+    init?(path: String) {
+        try? mkdirp((path as NSString).deletingLastPathComponent)
+        fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
+        if fd < 0 { return nil }
+    }
+    deinit { close(fd) }
+
+    /// Waits for a shared lock (any number of holders, none exclusive).
+    func lockShared() { flock(fd, LOCK_SH) }
+    /// Takes the exclusive lock if nobody holds the file in any way, else leaves the file unlocked. Our own shared
+    /// hold counts against us, so it is released first.
+    func tryExclusive() -> Bool {
+        flock(fd, LOCK_UN)
+        return flock(fd, LOCK_EX | LOCK_NB) == 0
+    }
+    func unlock() { flock(fd, LOCK_UN) }
+}
+
 /// Takes one of `count` build tokens so concurrent agents don't all compile at once.
 func withBuildToken<T>(count: Int, _ body: () throws -> T) throws -> T {
     try withToken("build", count: count, body)
