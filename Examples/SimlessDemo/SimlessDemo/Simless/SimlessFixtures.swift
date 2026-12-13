@@ -17,5 +17,9 @@ func simlessFixtures(_ r: SimlessRegistry) {
     r.add("Login.error") { LoginView(showError: true) }
     r.add("Profile") { ProfileView(profile: DemoData.profile) }
     r.add("Tabs") { TabsView() }
+    r.add("AlertReason") { AlertReasonView() }
+    r.add("AlertReason.Sheet") { AlertReasonInSheetView() }
+    r.add("AlertReason.OnSheet") { AlertReasonOnSheetView() }
+    r.add("AlertItemReason") { AlertItemReasonView() }
 }
 #endif

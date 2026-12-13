@@ -169,6 +169,13 @@ enum UIAutomation {
                     return ["ok": true, "how": "bar button's action"]
                 }
             }
+            // An alert's button (UIAlertController, SwiftUI .alert): its action is invoked directly, as UIKit does when the
+            // button is tapped, if it is enabled. Its selection is a gesture recognizer that a synthesized touch often does not
+            // fire in a window with no scene: the touch reported as landing on _UIAlertControllerActionView and the alert stayed
+            // up, its action never run. Falls back to the touch when the handler can't be read.
+            if count == 1, duration < 0.3, let pressed = AlertActions.press(landed) {
+                return ["ok": true, "how": pressed]
+            }
             for i in 0..<count {
                 if let e = Input.tap(at: at, duration: duration) { return ["ok": false, "error": e] }
                 if i + 1 < count { Input.spin(0.05) }
