@@ -16,6 +16,7 @@ struct Config: Codable {
     var buildConcurrency: Int?    // max simultaneous full builds across all agents
     var hostIdleMinutes: Int?     // hosts exit after this long without requests (default 30; SIMLESS_HOST_IDLE_MINUTES wins)
     var standbyIdleMinutes: Int?  // a standby test host exits after this long unused (default 10; SIMLESS_STANDBY_IDLE_MINUTES wins)
+    var compilationCache: String? // "shared" (default), "worktree" or "off" (SIMLESS_COMPILATION_CACHE wins)
     var diskLimitGB: Double?      // everything simless keeps on this Mac (default 25; SIMLESS_DISK_LIMIT_GB wins)
     var packages: [String]?       // local Swift packages whose views hot reload can patch (relative to root)
     var team: String?             // signing team when the project sets no DEVELOPMENT_TEAM (e.g. a shared sample)
@@ -70,13 +71,11 @@ struct Workspace {
 
     static let configName = ".simless.json"
     /// Settings every build of the app and its packages' tests shares, so
-    /// they reuse each other's work in one build folder.
-    static let buildSettings = [
+    /// they reuse each other's work in one build folder (`buildSettings` adds
+    /// the compilation cache's).
+    static let sharedSettings = [
         "-skipMacroValidation", "-skipPackagePluginValidation",
-        "CODE_SIGNING_ALLOWED=NO", "COMPILATION_CACHE_ENABLE_CACHING=YES",
-        // One content-addressed cache for every worktree: a new
-        // worktree's first build reuses what the others compiled.
-        "COMPILATION_CACHE_CAS_PATH=\(Paths.cache)/CompilationCache",
+        "CODE_SIGNING_ALLOWED=NO",
         // Nothing searches the index of these builds, and nothing reads their
         // debug info: failures name their file and line from the source,
         // crashes their functions from the symbol table. Without it builds are
@@ -303,12 +302,12 @@ struct Workspace {
             let t = now()
             Log.step("building \(config.scheme) for \(native ? "iOS" : "Designed-for-iPad") (log: \(buildLog))")
             func run(_ action: String) throws -> Shell.Result {
-                try Cleanup.retryingPoisonedCache {
+                try buildWithCompilationCache { settings in
                     // SIMLESS_BUILD_TIMING=1 adds where the build's time went, by kind of task, at the end of its log.
                     let timing = ProcessInfo.processInfo.environment["SIMLESS_BUILD_TIMING"] == "1" ? ["-showBuildTimingSummary"] : []
                     return try Shell.run(["xcodebuild", action,
                                  "-project", project, "-scheme", config.scheme, "-configuration", "Debug",
-                                 "-destination", destination, "-derivedDataPath", derivedData] + timing + Self.buildSettings,
+                                 "-destination", destination, "-derivedDataPath", derivedData] + timing + settings,
                                 cwd: root, logPath: buildLog)
                 }
             }

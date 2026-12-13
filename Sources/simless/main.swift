@@ -415,7 +415,7 @@ func cmdStart(_ args: Args) throws {
 
 func cmdUp(_ args: Args) throws {
     let ws = try Workspace.load()
-    Cleanup.capCompileCache()
+    Cleanup.capCompileCache(ws)
     let t = now()
     let buildStart = Date().timeIntervalSinceReferenceDate
     // Mark the build cache as ours before creating anything in it, so another

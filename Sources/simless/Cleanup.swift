@@ -172,13 +172,39 @@ enum Cleanup {
 
     /// Runs a build, and if it failed on a damaged compilation cache (an
     /// entry left half-written, by a full disk for one), clears the cache and
-    /// builds once more.
-    static func retryingPoisonedCache(_ build: () throws -> Shell.Result) rethrows -> Shell.Result {
+    /// builds once more. For a cache only the caller builds with (a worktree's
+    /// own); the shared one is cleared by `Workspace.buildWithCompilationCache`.
+    static func retryingPoisonedCache(_ cache: String, _ build: () throws -> Shell.Result) rethrows -> Shell.Result {
         let r = try build()
-        guard r.code != 0, r.out.contains("cache poisoned") || r.out.contains("caching backend error") else { return r }
-        Log.step("the shared compilation cache is damaged; clearing it and building again")
-        try? FileManager.default.removeItem(atPath: "\(Paths.cache)/CompilationCache")
+        guard r.code != 0, CompilationCache.isPoisoned(r.out) else { return r }
+        Log.step("the compilation cache is damaged; clearing it and building again")
+        trashAndRemove(cache)
         return try build()
+    }
+
+    /// Deletes a directory by renaming it away first, so a build starting meanwhile makes a new one and never meets a
+    /// half-deleted tree. Returns the trash's path (gone by then).
+    @discardableResult
+    static func trashAndRemove(_ path: String) -> String? {
+        guard exists(path) else { return nil }
+        let trash = "\(path).trash-\(UUID().uuidString)"
+        guard (try? FileManager.default.moveItem(atPath: path, toPath: trash)) != nil else { return nil }
+        try? FileManager.default.removeItem(atPath: trash)
+        return trash
+    }
+
+    /// Deletes the shared compilation cache, if no build is using it: with the exclusive lock, which it only tries for.
+    /// Returns false (and says so) when a build holds the cache.
+    @discardableResult
+    static func removeSharedCache(path: String = CompilationCache.shared, lockPath: String = CompilationCache.sharedLock, why: String) -> Bool {
+        guard exists(path) else { return true }
+        guard let lock = FileLock(path: lockPath), lock.tryExclusive() else {
+            Log.step("not clearing the shared compilation cache (\(why)): a build is using it")
+            return false
+        }
+        defer { lock.unlock() }
+        trashAndRemove(path)
+        return true
     }
 
     /// Everything simless keeps, across worktrees, in GB: SIMLESS_DISK_LIMIT_GB,
@@ -221,9 +247,10 @@ enum Cleanup {
             try state.save()
         }
         if total > limit {
-            let freed = sizeGB("\(Paths.cache)/CompilationCache")
-            try? FileManager.default.removeItem(atPath: "\(Paths.cache)/CompilationCache")
-            Log.step(String(format: "disk: simless was over %.0f GB, cleared the shared compilation cache (%.1f GB)", limit, freed))
+            let freed = sizeGB(CompilationCache.shared)
+            if removeSharedCache(why: "disk: over \(Int(limit)) GB") {
+                Log.step(String(format: "disk: simless was over %.0f GB, cleared the shared compilation cache (%.1f GB)", limit, freed))
+            }
         }
     }
 
@@ -231,14 +258,27 @@ enum Cleanup {
         exists("\(workDir)/last-used") ? mtime("\(workDir)/last-used") : mtime(workDir)
     }
 
-    /// The shared compile cache only speeds up first builds; drop it when large.
-    static func capCompileCache() {
-        let path = "\(Paths.cache)/CompilationCache"
-        guard exists(path), let out = try? Shell.run(["/usr/bin/du", "-sk", path], useXcode: false).out,
-              let kb = Double(out.split(separator: "\t").first ?? "") else { return }
-        if kb / 1_048_576 > compileCacheLimitGB {
-            Log.step(String(format: "shared compile cache is %.1f GB; clearing it", kb / 1_048_576))
-            try? FileManager.default.removeItem(atPath: path)
+    /// The compile caches only speed up first builds; drop them when large. The worktree's own goes before its build
+    /// (nothing else builds with it), the shared one when no build holds it.
+    static func capCompileCache(_ ws: Workspace) {
+        // A delete cut short (the process killed mid-way) leaves its renamed trash behind.
+        for path in [CompilationCache.shared, ws.worktreeCompilationCache] {
+            let dir = (path as NSString).deletingLastPathComponent, name = (path as NSString).lastPathComponent
+            for f in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where f.hasPrefix("\(name).trash-") {
+                try? FileManager.default.removeItem(atPath: "\(dir)/\(f)")
+            }
+        }
+        for (path, shared) in [(CompilationCache.shared, true), (ws.worktreeCompilationCache, false)] {
+            guard exists(path), let out = try? Shell.run(["/usr/bin/du", "-sk", path], useXcode: false).out,
+                  let kb = Double(out.split(separator: "\t").first ?? "") else { continue }
+            guard kb / 1_048_576 > compileCacheLimitGB else { continue }
+            let size = String(format: "%.1f GB", kb / 1_048_576)
+            if shared {
+                if removeSharedCache(why: "it is \(size)") { Log.step("shared compile cache is \(size); cleared it") }
+            } else {
+                Log.step("compile cache is \(size); clearing it")
+                trashAndRemove(path)
+            }
         }
     }
 
