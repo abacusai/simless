@@ -181,7 +181,7 @@ func cmdInit(_ args: Args) throws {
         print("\nNext:\n\(kitless)")
         return
     case .remove:
-        let (removed, blocked) = try removeKit(root: root, config: config)
+        let (removed, blocked) = try removeKit(root: root, config: config, listedInTarget: !isSynchronized(config.kitDir))
         guard blocked.isEmpty else {
             print(configLine)
             fflush(stdout)

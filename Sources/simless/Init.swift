@@ -83,7 +83,9 @@ func fixFor(_ use: SimlessUse) -> String {
 /// when its first comment has the kit's line (`isSimlessKit`), the hook when its
 /// text is exactly what init wrote. When another use of SimlessHost would stay,
 /// it changes nothing and returns each use in `blocked`. Keeps the fixtures file.
-func removeKit(root: String, config: Config) throws -> (removed: [String], blocked: [String]) {
+/// `listedInTarget`: the kit is in no folder Xcode syncs, so the project lists
+/// it by reference, and deleting the file would break the build.
+func removeKit(root: String, config: Config, listedInTarget: Bool = false) throws -> (removed: [String], blocked: [String]) {
     let kit = "\(root)/\(config.kitFile)"
     let kitText = try? String(contentsOfFile: kit, encoding: .utf8)
     let uses = simlessUses(root: root, config: config)
@@ -95,7 +97,9 @@ func removeKit(root: String, config: Config) throws -> (removed: [String], block
     if let kitText, !isSimlessKit(kitText) {
         blocked.append("\(config.kitFile): simless did not write it; delete it by hand if it is an older SimlessKit")
     }
-    if kitText == nil { blocked.append("\(config.kitFile): not there, so SimlessHost comes from another file") }
+    if kitText != nil, listedInTarget {
+        blocked.append("\(config.kitFile): the app target lists it by reference, so deleting the file would break the build. Remove it from the target in Xcode (or delete it there), then run `simless init --remove-kit` again for the App hook and the fixtures file")
+    }
     for file in Set(uses.map(\.file)).sorted() {
         let inFile = uses.filter { $0.file == file }
         let path = "\(root)/\(file)"
@@ -107,8 +111,11 @@ func removeKit(root: String, config: Config) throws -> (removed: [String], block
     }
     if !blocked.isEmpty { return ([], blocked) }
 
-    try FileManager.default.removeItem(atPath: kit)
-    var removed = ["removed \(config.kitFile): SimlessRuntime serves renders"]
+    var removed: [String] = []
+    if kitText != nil {
+        try FileManager.default.removeItem(atPath: kit)
+        removed.append("removed \(config.kitFile): SimlessRuntime serves renders")
+    }
     for edit in edits {
         try edit.text.write(toFile: "\(root)/\(edit.file)", atomically: true, encoding: .utf8)
         removed.append("removed the App hook from \(edit.file)")

@@ -104,4 +104,22 @@ final class InitTests: XCTestCase {
         XCTAssertEqual(guardFixtures(plain), "// Mine.\n#if SIMLESS\nimport SwiftUI\n\nfunc simlessFixtures(_ r: SimlessRegistry) {}\n#endif\n")
         XCTAssertNil(guardFixtures("// nothing yet\n"))
     }
+
+    /// A kit the project lists by reference (no synchronized folder) stays:
+    /// deleting it would leave the project pointing at a missing file.
+    func testRemoveKitLeavesAKitTheTargetListsByReference() throws {
+        let (removed, blocked) = try removeKit(root: root, config: config, listedInTarget: true)
+        XCTAssertEqual(removed, [])
+        XCTAssertTrue(blocked.first?.contains("Remove it from the target in Xcode") == true, "\(blocked)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(root!)/\(config.kitFile)"))
+        XCTAssertEqual(read("App/DemoApp.swift"), app)
+    }
+
+    /// Once the kit is out of the target (and the folder), the hook goes on the next run.
+    func testRemoveKitTakesOutTheHookAfterTheKitIsGone() throws {
+        try FileManager.default.removeItem(atPath: "\(root!)/\(config.kitFile)")
+        let (removed, blocked) = try removeKit(root: root, config: config, listedInTarget: true)
+        XCTAssertEqual(blocked, [])
+        XCTAssertEqual(removed, ["removed the App hook from App/DemoApp.swift"])
+    }
 }
