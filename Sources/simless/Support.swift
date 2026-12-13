@@ -319,9 +319,23 @@ struct SlotRecord: Codable {
     var kind: String?           // nil: the render host. "test": unit tests. "ui1"...: UI test app hosts
     var builtWithKit: Bool?     // whether the installed build has SimlessKit; nil: a record from before it was kept
     /// Whether the installed build serves renders with the app's SimlessKit, or
-    /// SimlessRuntime does. A record with no answer is from a simless that
+    /// SimlessRuntime does. The slot's folder keeps the answer too
+    /// (`kitlessMarker`): an older simless rewrites the shared state without
+    /// fields it doesn't know. With neither, the record is from a simless that
     /// needed the kit in every app.
-    var kitInBuild: Bool { builtWithKit ?? true }
+    var kitInBuild: Bool { builtWithKit ?? !exists(kitlessMarker) }
+    var kitlessMarker: String { "\(dir)/kitless-build" }
+
+    /// Records the mode of the build the slot gets, in the record and in its folder.
+    mutating func recordBuild(withKit: Bool) throws {
+        builtWithKit = withKit
+        if withKit {
+            try? FileManager.default.removeItem(atPath: kitlessMarker)
+        } else {
+            try mkdirp(dir)
+            FileManager.default.createFile(atPath: kitlessMarker, contents: nil)
+        }
+    }
     var slotID: String { "\(bundleBase).simless\(n)\(kind.map { "-" + $0 } ?? "")" }
     var dir: String { "\(Paths.slots)/\(slotID)" }
 }

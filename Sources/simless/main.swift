@@ -513,7 +513,7 @@ func cmdUp(_ args: Args) throws {
     // The fresh build contains every edit; earlier patches must not be re-applied.
     slot.builtAt = buildStart
     slot.build = sourcesID
-    slot.builtWithKit = kitInApp
+    try slot.recordBuild(withKit: kitInApp)
     slot.sources = sourcesID
     slot.patch = 0
     slot.lastPatch = nil
@@ -549,14 +549,10 @@ func cmdUp(_ args: Args) throws {
         try Slots.prepare(slot, ws: ws, settings: settings, embedded: false)
         try Slots.install(slot, ws: ws)
     }
-    // Without the kit, the host's fixtures are all in the previews dylib: it is
-    // built before the host starts, and the launch loads it.
-    if !kitInApp {
-        previewsBuilt.wait()
-        if let previewsError { throw SimlessError("the fixtures weren't built: \(previewsError)") }
-    }
     let live = try Slots.launch(slot, idleMinutes: ws.idleMinutes)
     previewsBuilt.wait()
+    // Without the kit, the host's fixtures are all in the previews dylib.
+    if !kitInApp, let previewsError { throw SimlessError("the fixtures weren't built: \(previewsError)") }
     if let previewsError { Log.info("note: fixtures from #Preview blocks weren't built: \(previewsError)") }
     else { notLoaded = Previews.load(live) }
     let stats = live.stats() ?? [:]

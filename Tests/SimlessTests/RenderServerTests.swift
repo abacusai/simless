@@ -207,4 +207,17 @@ final class RenderServerTests: XCTestCase {
         try FileManager.default.removeItem(atPath: "\(Previews.dir(ws))/SimlessPreviews.dylib")
         XCTAssertEqual(fullBuildReason(ws: ws, slot: kitless, files: [], currentRuntime: { "/r/x" }), "the fixtures weren't built")
     }
+
+    /// An older simless rewrites the shared state without `builtWithKit`: the
+    /// slot's folder still says the build has no kit.
+    func testTheModeOutlivesARecordWithoutIt() throws {
+        var kitless = slot(builtWithKit: nil)
+        defer { try? FileManager.default.removeItem(atPath: kitless.dir) }
+        try kitless.recordBuild(withKit: false)
+        kitless.builtWithKit = nil
+        XCTAssertFalse(kitless.kitInBuild)
+        try kitless.recordBuild(withKit: true)
+        kitless.builtWithKit = nil
+        XCTAssertTrue(kitless.kitInBuild)
+    }
 }

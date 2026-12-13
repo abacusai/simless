@@ -20,7 +20,7 @@ enum RuntimeHost {
         if !installed || slot.builtAt < main.builtAt || !exists("\(slot.dir)/SimlessRuntime.dylib") {
             Slots.terminateAll(slot)
             // The build's mode: its hosts get the runtime's render server, which hides them, without the kit.
-            slot.builtWithKit = main.builtWithKit
+            try slot.recordBuild(withKit: main.kitInBuild)
             try Slots.prepare(slot, ws: ws, settings: settings, embedded: ws.config.embeddedBundles ?? true)
             do {
                 try Slots.install(slot, ws: ws)
