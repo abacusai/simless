@@ -185,7 +185,8 @@ simless render <fixture|all>      accessibility tree + issues
       [--locale <lang>] [--text-size xs…xxxl|ax1…ax5] [--idiom phone] [--settle <ms>]
 simless act <fixture> <step>...   render a fixture, interact with it, then print the tree and issues
       steps: tap "<label|#id>"  type "<#id|label>" "<text>"  swipe up|down|left|right [on "<label|#id>"]
-             longpress "<label|#id>"  wait <ms>        [--device …] [--dark] [--png <file|dir>] [--json]
+             longpress "<label|#id>"  wait <ms>  wait-for "<label|#id>" [as <role>]
+             [--device …] [--dark] [--png <file|dir>] [--json]
 simless reload [files...]         hot-reload everything edited since `simless up`
       [--render <fixture|all>] [--matrix] [--no-fallback] [--dry-run]
 simless test [Target/Class/method...|all]   unit tests on the Mac, local package tests included

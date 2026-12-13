@@ -53,4 +53,69 @@ final class ActTests: XCTestCase {
         XCTAssertEqual(groups.map(\.outer), ["Drink Water, 5 day streak"])
         XCTAssertEqual(groups.first?.parts, [["role": "button", "label": "Mark complete", "id": "toggle"]])
     }
+
+    func testWaitForTakesAnOptionalRole() throws {
+        let steps = try Act.parse(["wait-for", "Got it", "as", "button", "wait-for", "#score"])
+        XCTAssertEqual(steps.map(\.text), ["wait for button \"Got it\"", "wait for \"#score\""])
+        XCTAssertThrowsError(try Act.parse(["wait-for", "Got it", "as"])) { XCTAssertTrue("\($0)".contains("the role")) }
+    }
+
+    private func node(_ y: Double) -> [String: Any] { ["frame": [0, 0, 100, y]] }
+
+    func testATargetOnAnIdleScreenIsReadyAtOnce() {
+        var readiness = Act.Readiness(idleSettled: true)
+        XCTAssertTrue(readiness.observe(node(580)))
+    }
+
+    func testATargetOnABusyScreenWaitsToStopMoving() {
+        var readiness = Act.Readiness(idleSettled: false)
+        XCTAssertFalse(readiness.observe(node(800)))
+        XCTAssertFalse(readiness.observe(node(600)))
+        XCTAssertTrue(readiness.observe(node(600)))
+    }
+
+    func testATargetThatAppearsLaterWaitsToStopMovingEvenOnAnIdleScreen() {
+        var readiness = Act.Readiness(idleSettled: true)
+        XCTAssertFalse(readiness.observe(nil), "behind a launch cover")
+        XCTAssertFalse(readiness.observe(node(580)))
+        XCTAssertFalse(readiness.observe(nil), "gone again")
+        XCTAssertFalse(readiness.observe(node(580)))
+        XCTAssertTrue(readiness.observe(node(580)))
+    }
+
+    func testWaitForMatchesTheExactLabelAndRole() {
+        let tip: [[String: Any]] = [["role": "text", "label": "Got it?"], ["role": "button", "label": "Got it"]]
+        var button = Act.Sightings(query: "Got it", role: "button", needed: 1)
+        XCTAssertTrue(button.observe(tip))
+        var text = Act.Sightings(query: "Got it", role: "text", needed: 1)
+        XCTAssertFalse(text.observe(tip), "the text only contains the query")
+        var anyRole = Act.Sightings(query: "got it", role: nil, needed: 1)
+        XCTAssertFalse(anyRole.observe(tip), "case matters")
+        var byID = Act.Sightings(query: "#score", role: nil, needed: 1)
+        XCTAssertTrue(byID.observe([["role": "text", "label": "94%", "id": "score"]]))
+    }
+
+    func testWaitForAfterABusyStepNeedsTwoTreesInARow() {
+        let score: [[String: Any]] = [["role": "text", "label": "94%", "id": "score"]]
+        var sightings = Act.Sightings(query: "#score", role: nil, needed: 2)
+        XCTAssertFalse(sightings.observe(score))
+        XCTAssertFalse(sightings.observe([]), "a screen passing through")
+        XCTAssertFalse(sightings.observe(score))
+        XCTAssertTrue(sightings.observe(score))
+    }
+
+    func testAScreenStaysSettledOnlyWhenWaitForFoundItAtOnce() {
+        let score: [[String: Any]] = [["role": "text", "label": "94%", "id": "score"]]
+        var atOnce = Act.Sightings(query: "#score", role: nil, needed: 1)
+        XCTAssertTrue(atOnce.observe(score))
+        XCTAssertTrue(atOnce.leavesScreenSettled)
+        var later = Act.Sightings(query: "#score", role: nil, needed: 1)
+        XCTAssertFalse(later.observe([]))
+        XCTAssertTrue(later.observe(score))
+        XCTAssertFalse(later.leavesScreenSettled, "the screen changed after it settled")
+        var afterBusy = Act.Sightings(query: "#score", role: nil, needed: 2)
+        XCTAssertFalse(afterBusy.observe(score))
+        XCTAssertTrue(afterBusy.observe(score))
+        XCTAssertFalse(afterBusy.leavesScreenSettled, "it wasn't settled to begin with")
+    }
 }
