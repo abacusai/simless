@@ -261,6 +261,13 @@ enum Cleanup {
     /// The compile caches only speed up first builds; drop them when large. The worktree's own goes before its build
     /// (nothing else builds with it), the shared one when no build holds it.
     static func capCompileCache(_ ws: Workspace) {
+        // A delete cut short (the process killed mid-way) leaves its renamed trash behind.
+        for path in [CompilationCache.shared, ws.worktreeCompilationCache] {
+            let dir = (path as NSString).deletingLastPathComponent, name = (path as NSString).lastPathComponent
+            for f in (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [] where f.hasPrefix("\(name).trash-") {
+                try? FileManager.default.removeItem(atPath: "\(dir)/\(f)")
+            }
+        }
         for (path, shared) in [(CompilationCache.shared, true), (ws.worktreeCompilationCache, false)] {
             guard exists(path), let out = try? Shell.run(["/usr/bin/du", "-sk", path], useXcode: false).out,
                   let kb = Double(out.split(separator: "\t").first ?? "") else { continue }
