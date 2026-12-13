@@ -422,6 +422,8 @@ func cmdUp(_ args: Args) throws {
     try ws.root.write(toFile: "\(ws.work)/worktree.txt", atomically: true, encoding: .utf8)
     let previousSnapshot = try? Data(contentsOf: URL(fileURLWithPath: ws.snapshotPath))
     let sourcesID = try ws.snapshotSources()
+    // Who serves renders in this build, as of its start (recorded once it succeeds).
+    let kitInApp = ws.kitInApp
     // What this build is built from, as of its start (recorded once it succeeds).
     let inputs = BuildState.current(ws, previous: BuildState.load(ws) ?? [:])
     Log.step("sources read in \(secs(t))")
@@ -464,6 +466,7 @@ func cmdUp(_ args: Args) throws {
     // The fresh build contains every edit; earlier patches must not be re-applied.
     slot.builtAt = buildStart
     slot.build = sourcesID
+    slot.builtWithKit = kitInApp
     slot.sources = sourcesID
     slot.patch = 0
     slot.lastPatch = nil
@@ -504,7 +507,7 @@ func cmdUp(_ args: Args) throws {
     else { notLoaded = Previews.load(live) }
     let stats = live.stats() ?? [:]
     let fixtures = stats["fixtures"] as? [String] ?? []
-    if let kit = stats["kit"] as? Int ?? (stats.isEmpty ? nil : 1), kit < requiredKit {
+    if live.kitInBuild, let kit = stats["kit"] as? Int ?? (stats.isEmpty ? nil : 1), kit < requiredKit {
         Log.info("note: \(ws.config.kitFile) is from an older simless; run `simless init` to update it (keeps .simless.json and your fixtures). Until then, features that need the newer kit are off (see the changelog).")
     }
     print("ready in \(secs(t)): \(live.slotID) on :\(live.port), \(stats["footprintMB"] ?? "?") MB")
@@ -642,6 +645,20 @@ func render(slot start: SlotRecord, target: String, args: Args, ws: Workspace) t
     }
 }
 
+/// Why `reload` must build the app again instead of patching it, if it must:
+/// the kit was edited, or added or deleted since the build the host runs. A
+/// patch binds to the registry of the installed build, so it can't cross a
+/// change of who serves renders. Without the kit, the registry is
+/// SimlessRuntime's, so a patch can't cross a change of the runtime either:
+/// `currentRuntime` is the current runtime build's folder.
+func fullBuildReason(ws: Workspace, slot: SlotRecord, files: [String],
+                     currentRuntime: () -> String = RuntimeBuild.currentDir) -> String? {
+    if ws.kitInApp != slot.kitInBuild { return ws.kitInApp ? "SimlessKit added" : "SimlessKit deleted" }
+    if files.contains("\(ws.root)/\(ws.config.kitFile)") { return "SimlessKit changed" }
+    if !slot.kitInBuild, RuntimeHost.injectedBuild(slot) != currentRuntime() { return "SimlessRuntime changed" }
+    return nil
+}
+
 func cmdReload(_ args: Args) throws {
     let ws = try Workspace.load()
     if args.flags.contains("--dry-run") { return try reloadDryRun(ws, args) }
@@ -653,11 +670,14 @@ func cmdReload(_ args: Args) throws {
     let files = args.positional.isEmpty
         ? ws.changedSources()
         : args.positional.map { $0.hasPrefix("/") ? $0 : "\(FileManager.default.currentDirectoryPath)/\($0)" }
-    let kit = "\(ws.root)/\(ws.config.kitFile)"
     // A patch carries Swift code only: an added image set, a string catalog
     // or a plist edit reaches the host through a full build.
     let resources = args.positional.isEmpty ? BuildState.changedResources(ws) : []
-    if !resources.isEmpty {
+    if let fullBuild = fullBuildReason(ws: ws, slot: slot, files: files) {
+        Log.step("\(fullBuild); full rebuild")
+        try cmdUp(args)
+        slot = try currentSlot(ws)
+    } else if !resources.isEmpty {
         let shown = resources.prefix(3).map { $0.hasPrefix(ws.root + "/") ? String($0.dropFirst(ws.root.count + 1)) : $0 }
         Log.step("\(resources.count) resource file(s) changed since the last build (\(shown.joined(separator: ", "))\(resources.count > 3 ? ", ..." : "")): a patch can't carry them; full rebuild")
         try cmdUp(args)
@@ -676,10 +696,6 @@ func cmdReload(_ args: Args) throws {
         print("edits since the last `simless up` were undone; the host shows that build again")
     } else if files.isEmpty {
         print("nothing edited since the last `simless up`")
-    } else if files.contains(kit) {
-        Log.step("SimlessKit changed; full rebuild")
-        try cmdUp(args)
-        slot = try currentSlot(ws)
     } else {
         // `--render X` only needs the views between X and the edit.
         let target = args.values["--render"]
@@ -716,9 +732,10 @@ func reloadDryRun(_ ws: Workspace, _ args: Args) throws {
     let files = args.positional.isEmpty
         ? ws.changedSources()
         : args.positional.map { $0.hasPrefix("/") ? $0 : "\(FileManager.default.currentDirectoryPath)/\($0)" }
+    let slot = try? currentSlot(ws)
+    if let slot, let reason = fullBuildReason(ws: ws, slot: slot, files: files) { print("would rebuild: \(reason)"); return }
     if files.isEmpty { print("nothing edited since the last `simless up`"); return }
     let fixtures = args.values["--render"].flatMap { $0 == "all" ? nil : [$0] }
-    let slot = try? currentSlot(ws)
     let t = now()
     let s = try slot.map { try Patch.scope(ws: ws, slot: $0, files: files, fixtures: fixtures) }
         ?? PatchScope.files(ws: ws, edited: files, fixtures: fixtures)

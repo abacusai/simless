@@ -7,7 +7,9 @@ import Foundation
 /// file, into a small dylib (its own module, `@testable import`ing the app).
 /// The patch's copies of the edited types shadow the app's, so its
 /// `simlessFixtures` builds every fixture from the new code. Everything else
-/// resolves against the app's debug dylib at load time.
+/// resolves against the app's debug dylib at load time. SimlessRegistry comes
+/// from SimlessKit in the app, or from SimlessRuntime when the installed build
+/// has no kit (`SlotRecord.kitInBuild`).
 enum Patch {
     enum Mode: String { case live, warm }
 
@@ -83,11 +85,55 @@ enum Patch {
             }
     """
 
+    /// What each source copied into a patch starts with: every involved module
+    /// in scope (@testable, for internal declarations), whose types the source's
+    /// own shadow. Without SimlessKit in the build, SimlessRuntime gives
+    /// SimlessRegistry, on the first line, so compiler errors keep an offset of
+    /// one line per module.
+    static func sourceHeader(modules: [String], kitInBuild: Bool) -> String {
+        (kitInBuild ? "" : "import SimlessRuntime; ") + modules.map { "@testable import \($0)\n" }.joined()
+    }
+
+    /// The iOS version a dylib compiles for. SimlessRuntime's module is built for
+    /// iOS 17.0, and code for an older iOS can't import it.
+    static func target(deploymentTarget: String, kitInBuild: Bool) -> String {
+        if kitInBuild { return deploymentTarget }
+        let parts = { (v: String) in v.split(separator: ".").map { Int($0) ?? 0 } }
+        return parts(deploymentTarget).lexicographicallyPrecedes(parts(RuntimeBuild.iosTarget)) ? RuntimeBuild.iosTarget : deploymentTarget
+    }
+
+    /// The entry file: `prelude` at the top level, then the entry point that
+    /// fills the registry `r` with `simlessFixtures` and `entry`, with `r` and
+    /// `address` in scope.
+    static func entrySource(appModule: String, kitInBuild: Bool, prelude: String, entry: String) -> String {
+        """
+        import Foundation
+        \(kitInBuild ? "" : "import SimlessRuntime")
+        @testable import \(appModule)
+        \(prelude)
+        // The address crosses into the main actor as an Int (Sendable), so this
+        // compiles under Swift 6 whatever the module's default isolation.
+        @_cdecl("simless_patch_entry")
+        nonisolated public func simless_patch_entry(_ registry: UnsafeMutableRawPointer) {
+            let address = Int(bitPattern: registry)
+            MainActor.assumeIsolated {
+                let pointer = UnsafeRawPointer(bitPattern: address)!
+                let r = Unmanaged<SimlessRegistry>.fromOpaque(pointer).takeUnretainedValue()
+                simlessFixtures(r)
+        \(entry)
+            }
+        }
+        """
+    }
+
     /// `prelude` is top-level code for the entry file, `entry` runs after
     /// `simlessFixtures` with `r` (the registry) and `address` in scope.
+    /// `forNewBuild` is for `up`, which gives the slot the current runtime
+    /// meanwhile: without the kit, the dylib compiles against that runtime's
+    /// module. Otherwise against the module of the runtime the slot injects.
     static func compile(ws: Workspace, slot: SlotRecord, settings: Workspace.Settings, files: [String],
                         texts: [String: String] = [:], name: String = "SimlessPatch", dir: String? = nil,
-                        prelude: String = "", entry entryCode: String = registerPreviews) throws -> String {
+                        prelude: String = "", entry entryCode: String = registerPreviews, forNewBuild: Bool = false) throws -> String {
         let dir = dir ?? "\(ws.work)/patches"
         try mkdirp(dir)
         let module = "\(name)\(slot.n)x\(slot.patch + 1)x\(Int(Date().timeIntervalSince1970) % 100000)"
@@ -118,9 +164,9 @@ enum Patch {
         }
         let effective = distinct.first ?? appSettings
 
-        // Each source gets every involved module in scope (@testable, for internal
-        // declarations); its own types shadow theirs.
-        let imports = modulesInvolved.map { "@testable import \($0)\n" }.joined()
+        // The installed build's mode: the dylib binds to the registry it has.
+        let kitInBuild = slot.kitInBuild
+        let imports = sourceHeader(modules: modulesInvolved, kitInBuild: kitInBuild)
         var sources: [String] = []
         var originals: [String: String] = [:]   // patch copy -> edited file, for error messages
         for file in [fixtures] + files.filter({ $0 != fixtures }) {
@@ -131,30 +177,15 @@ enum Patch {
             sources.append(dst)
         }
         let entry = "\(dir)/\(module)_entry.swift"
-        try """
-            import Foundation
-            @testable import \(settings.moduleName)
-            \(prelude)
-            // The address crosses into the main actor as an Int (Sendable), so this
-            // compiles under Swift 6 whatever the module's default isolation.
-            @_cdecl("simless_patch_entry")
-            nonisolated public func simless_patch_entry(_ registry: UnsafeMutableRawPointer) {
-                let address = Int(bitPattern: registry)
-                MainActor.assumeIsolated {
-                    let pointer = UnsafeRawPointer(bitPattern: address)!
-                    let r = Unmanaged<SimlessRegistry>.fromOpaque(pointer).takeUnretainedValue()
-                    simlessFixtures(r)
-            \(entryCode)
-                }
-            }
-            """.write(toFile: entry, atomically: true, encoding: .utf8)
+        try entrySource(appModule: settings.moduleName, kitInBuild: kitInBuild, prelude: prelude, entry: entryCode)
+            .write(toFile: entry, atomically: true, encoding: .utf8)
         sources.append(entry)
 
         let sdk = try Shell.check(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).trimmingCharacters(in: .whitespacesAndNewlines)
         let out = "\(dir)/\(module).dylib"
         var args = ["xcrun", "swiftc", "-module-name", module, "-emit-library", "-o", out,
-                    "-target", "arm64-apple-ios\(settings.deploymentTarget)", "-sdk", sdk, "-Onone",
-                    "-swift-version", effective.swiftVersion,
+                    "-target", "arm64-apple-ios\(target(deploymentTarget: settings.deploymentTarget, kitInBuild: kitInBuild))",
+                    "-sdk", sdk, "-Onone", "-swift-version", effective.swiftVersion,
                     "-I", ws.productsIphoneos, "-F", ws.productsIphoneos, "-Xcc", "-I\(ws.productsIphoneos)/include",
                     "-Xlinker", "-undefined", "-Xlinker", "dynamic_lookup",
                     "-suppress-warnings", "-module-cache-path", "\(ws.work)/ModuleCache",
@@ -167,6 +198,8 @@ enum Patch {
         // generated header, and every Swift-only type is "not in scope".
         let packageFrameworks = "\(ws.productsIphoneos)/PackageFrameworks"
         if exists(packageFrameworks) { args += ["-F", packageFrameworks] }
+        // Without the kit: SimlessRuntime's module, of the runtime the host injects.
+        if !kitInBuild { args += ["-I", forNewBuild ? try RuntimeBuild.moduleDir() : try RuntimeHost.injectedModuleDir(slot)] }
         if let iso = effective.isolation { args += ["-default-isolation", iso] }
         for f in effective.features { args += ["-enable-upcoming-feature", f] }
         for c in settings.conditions { args += ["-D", c] }

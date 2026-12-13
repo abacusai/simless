@@ -99,6 +99,11 @@ struct Workspace {
     static let iosDestination = "generic/platform=iOS"
     var native: Bool { Native.enabled(self) }
     var destination: String { native ? Self.iosDestination : Self.dfiDestination }
+    /// Whether the app carries SimlessKit (`kitFile`). Such an app serves renders
+    /// itself, and the dylibs simless compiles use its SimlessRegistry. Without
+    /// it, SimlessRuntime serves renders, and the dylibs `import SimlessRuntime`.
+    /// `simless up` reads it as the build starts and records it (`SlotRecord.kitInBuild`).
+    var kitInApp: Bool { exists("\(root)/\(config.kitFile)") }
 
     static func findRoot(from start: String = FileManager.default.currentDirectoryPath) -> String? {
         var url = URL(fileURLWithPath: start)

@@ -464,7 +464,8 @@ enum Previews {
         try mkdirp(d)
         let m = try compileLeavingOut(input(ws)) { gen, prelude in
             try Patch.compile(ws: ws, slot: slot, settings: settings, files: gen.texts.keys.sorted(), texts: gen.texts,
-                              name: "SimlessPreviews", dir: d, prelude: prelude, entry: "        simlessRegisterPreviews(r)")
+                              name: "SimlessPreviews", dir: d, prelude: prelude, entry: "        simlessRegisterPreviews(r)",
+                              forNewBuild: true)
         }
         try save(ws, m)
         if let failure = m.failure { throw SimlessError(failure) }
