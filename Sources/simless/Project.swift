@@ -119,19 +119,22 @@ struct Workspace {
 
     static func load(at root: String) throws -> Workspace {
         let data = try Data(contentsOf: URL(fileURLWithPath: "\(root)/\(configName)"))
-        return Workspace(root: root, config: try JSONDecoder().decode(Config.self, from: data))
+        let config = try JSONDecoder().decode(Config.self, from: data)
+        // Reads (and caches) the JSON project, so one that can't be read fails here, once.
+        _ = try XCProject.load("\(root)/\(config.project)")
+        return Workspace(root: root, config: config)
     }
 
     /// Local packages (relative to root): from the config, else the ones the
     /// project references now (a package added after `simless init` counts).
-    var packages: [String] { config.packages ?? Self.localPackages(root: root, project: config.project) }
+    var packages: [String] { config.packages ?? (try? Self.localPackages(root: root, project: config.project)) ?? [] }
 
-    static func localPackages(root: String, project: String) -> [String] {
+    static func localPackages(root: String, project: String) throws -> [String] {
         let projectDir = (project as NSString).deletingLastPathComponent
         // Paths relative to the project's directory: the JSON project's local
         // packages, or `relativePath` of XCLocalSwiftPackageReference entries.
         let paths: [String]
-        if let json = XCProject.load("\(root)/\(project)") {
+        if let json = try XCProject.load("\(root)/\(project)") {
             paths = json.packages
         } else {
             let pbx = (try? String(contentsOfFile: "\(root)/\(project)/project.pbxproj", encoding: .utf8)) ?? ""
@@ -205,7 +208,9 @@ struct Workspace {
     /// The directory containing the .xcodeproj. Scheme containers and test-plan
     /// references are relative to it, not to the repository root.
     /// The project's JSON file (`project.xcproj`, Xcode 27), or nil for a project.pbxproj.
-    var xcproject: XCProject? { XCProject.load("\(root)/\(config.project)") }
+    /// Parsed once per process (and again if the file changes); `load(at:)` has
+    /// already thrown if it can't be read, so a failure here is a file changed under us.
+    var xcproject: XCProject? { try? XCProject.load("\(root)/\(config.project)") }
 
     var projectDir: String {
         let dir = (config.project as NSString).deletingLastPathComponent

@@ -40,16 +40,25 @@ enum UITestEngine {
         let json = ws.xcproject
         let pbx = json != nil ? "" : (try? String(contentsOfFile: "\(ws.root)/\(ws.config.project)/project.pbxproj", encoding: .utf8)) ?? ""
         let unbuilt = includingUnbuilt ? uiTestTargets(ws).subtracting(names) : []
-        return (names.union(unbuilt)).sorted().compactMap { name in
-            let synchronized = json.map { $0.targets[name]?.folders ?? [] } ?? PBX.synchronizedFolders(target: name, pbx: pbx)
-            let dirs = synchronized.map { "\(ws.projectDir)/\($0)" }
-                + (ws.config.tests?.uiSources?[name].map { ["\(ws.root)/\($0)"] } ?? [])
-            let folders = dirs.isEmpty ? ["\(ws.projectDir)/\(name)"].filter { exists($0) } : dirs
-            let sources = folders.flatMap { dir -> [String] in
+        return (names.union(unbuilt)).sorted().map { name in
+            let configured = ws.config.tests?.uiSources?[name].map { ["\(ws.root)/\($0)"] } ?? []
+            var sources: [String] = []
+            var dirs = configured
+            if let json {
+                // Membership exceptions and explicitly listed files count, so an excluded file isn't a UI test.
+                let t = json.targets[name]
+                sources = json.swiftSources(of: name, projectDir: ws.projectDir)
+                if t?.folders.isEmpty ?? true, t?.files.isEmpty ?? true, t?.inclusions.isEmpty ?? true, configured.isEmpty { dirs = ["\(ws.projectDir)/\(name)"].filter { exists($0) } }
+            } else {
+                dirs = PBX.synchronizedFolders(target: name, pbx: pbx).map { "\(ws.projectDir)/\($0)" } + configured
+                if dirs.isEmpty { dirs = ["\(ws.projectDir)/\(name)"].filter { exists($0) } }
+            }
+            sources += dirs.flatMap { dir -> [String] in
                 guard let e = FileManager.default.enumerator(atPath: dir) else { return [] }
                 return e.compactMap { $0 as? String }.filter { $0.hasSuffix(".swift") }.map { "\(dir)/\($0)" }
-            }.sorted()
-            return sources.isEmpty ? nil : UITarget(name: name, sources: sources, built: !unbuilt.contains(name))
+            }
+            // Kept even with no sources: a built or requested target that finds no tests is reported by `run`.
+            return UITarget(name: name, sources: Set(sources).sorted(), built: !unbuilt.contains(name))
         }
     }
 
@@ -233,6 +242,22 @@ enum UITestEngine {
         try JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys]).write(to: URL(fileURLWithPath: path))
     }
 
+    /// A target that is built or in the scheme, yet has no tests, must not pass quietly: a
+    /// note, or an error when the command line named it. Returns the notes' targets.
+    @discardableResult
+    static func reportEmpty(_ every: [UITarget], inScheme: Set<String>, filters: [String]) throws -> [String] {
+        var noted: [String] = []
+        for target in every where (target.built || inScheme.contains(target.name)) && tests(in: target).isEmpty {
+            let why = target.sources.isEmpty ? "it has no Swift sources" : "no XCTestCase test methods in its \(target.sources.count) source file(s)"
+            if filters.contains(where: { $0 == target.name || $0.hasPrefix(target.name + "/") }) {
+                throw SimlessError("no UI tests found in \(target.name) (\(why))")
+            }
+            Log.info("note: no UI tests found in \(target.name) (\(why)); it isn't checked")
+            noted.append(target.name)
+        }
+        return noted
+    }
+
     static func run(_ args: Args, ws: Workspace, filters: [String]) throws -> Bool {
         let t = now()
         let every = targets(ws, includingUnbuilt: true)
@@ -252,6 +277,7 @@ enum UITestEngine {
         var named: [String] = []                    // ...and asked for by name
         var missing: [String] = []                  // in the scheme, yet not in the build: never fine
         let inScheme = Set(SimulatorLane.schemes(ws).filter { $0.value == ws.config.scheme }.keys)
+        try reportEmpty(every, inScheme: inScheme, filters: filters)
         for target in every where !target.built {
             let wanted = filters.isEmpty || filters.contains { $0 == target.name || $0.hasPrefix(target.name + "/") }
             if !wanted { continue }

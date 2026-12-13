@@ -89,7 +89,7 @@ func cmdInit(_ args: Args) throws {
         .trimmingCharacters(in: .whitespacesAndNewlines) ?? cwd
     let fm = FileManager.default
     let project = try args.values["--project"] ?? findProject(in: root)
-    let jsonProject = XCProject.load("\(root)/\(project)")
+    let jsonProject = try XCProject.load("\(root)/\(project)")
     guard jsonProject != nil || exists("\(root)/\(project)/project.pbxproj") else { throw SimlessError("\(project) is not an Xcode project") }
     let projectDir = (project as NSString).deletingLastPathComponent        // "" or e.g. "ios"
     let base = ((project as NSString).lastPathComponent as NSString).deletingPathExtension
@@ -134,7 +134,7 @@ func cmdInit(_ args: Args) throws {
     }
 
     // Local Swift packages the project references: their views can be hot-reloaded too.
-    let packages = Workspace.localPackages(root: root, project: project)
+    let packages = try Workspace.localPackages(root: root, project: project)
 
     // An existing .simless.json is kept (re-running init updates SimlessKit);
     // --force writes a fresh one.
