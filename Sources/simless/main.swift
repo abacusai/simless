@@ -14,6 +14,7 @@ simless: fast, headless, simulator-free SwiftUI checks for AI agents.
   simless render <fixture|all>     render and print the accessibility tree + issues
   simless start                    start this worktree's installed host if it is stopped (no build, about a second)
         and print {"slot", "port", "dir"} as JSON; `simless up` installs it first
+  simless current                  is the last build built from the files on disk? JSON {"current", "count", "changed"}; exit 1 when not
   simless act <fixture> <step>...  render, then tap/type/swipe/longpress/wait/wait-for, then print the tree + issues
         steps: tap "<label|#id>"  type "<#id|label>" "<text>"  swipe up|down|left|right [on "<label|#id>"]
                longpress "<label|#id>"  wait <ms>   (and --device, --dark, --png, --json like render)
@@ -31,6 +32,7 @@ simless: fast, headless, simulator-free SwiftUI checks for AI agents.
         [--from <file|->]: test ids from a file or stdin, one per line, as the results JSON writes them
         (unit and UI ids can be mixed: both run, one exit code)
         [--allow-missing]: an id that matches no test is fine (by default it's not run, and the run fails)
+        [--no-build]: never build first; when files changed since the last build, say which and run nothing
   simless test ui [UITarget[/Class[/method]]...]   XCUITest UI tests, unchanged, in hidden hosts
         (naming a UI test target, class or test runs it the same way)
         [--jobs <hosts, default up to 4>] [--device iphone|ipad|iphone,ipad] [--timeout <seconds per test, default 600>]
@@ -349,6 +351,20 @@ func insertHook(in sourceDir: String) throws -> String? {
         return "added an init() to the App in \(rel)"
     }
     return nil
+}
+
+/// The JSON `simless current` prints for the files that differ from the last build (project-relative).
+func currentAnswer(changed: [String]) -> [String: Any] {
+    ["current": changed.isEmpty, "count": changed.count, "changed": Array(changed.prefix(20))]
+}
+
+/// `simless current`: whether the last full build was built from the files on disk, as JSON, and which files differ.
+/// Exit 0 when it is, 1 when it is not (or there is no build). The one answer to "does this need a build".
+func cmdCurrent(_ args: Args) throws {
+    let ws = try Workspace.load()
+    let changed = BuildState.changed(ws).map { $0.hasPrefix(ws.root + "/") ? String($0.dropFirst(ws.root.count + 1)) : $0 }
+    print(String(decoding: try JSONSerialization.data(withJSONObject: currentAnswer(changed: changed), options: [.sortedKeys]), as: UTF8.self))
+    if !changed.isEmpty { exit(1) }
 }
 
 func cmdSkill(_ args: Args) throws {
@@ -897,6 +913,7 @@ do {
     case "up": if args.flags.contains("--json") { JSONReport.up(args) } else { try cmdUp(args) }
     case "render": try cmdRender(args)
     case "start": try cmdStart(args)
+    case "current": try cmdCurrent(args)
     case "reload": if args.flags.contains("--json") { JSONReport.reload(args) } else { try cmdReload(args) }
     case "act": try Act.run(args)
     case "test": try cmdTest(args)

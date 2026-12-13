@@ -84,10 +84,12 @@ enum BuildState {
         try? JSONEncoder().encode(state).write(to: URL(fileURLWithPath: path(ws)))
     }
 
+    static let noRecord = "(no record of what the last build was built from)"
+
     /// Files added, removed or changed since the last full build (all of
     /// them when there's no record of it).
     static func changed(_ ws: Workspace) -> [String] {
-        guard let built = load(ws) else { return ["(no record of what the last build was built from)"] }
+        guard let built = load(ws) else { return [noRecord] }
         return changed(from: built, to: current(ws, previous: built))
     }
 }
