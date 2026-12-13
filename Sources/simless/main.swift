@@ -510,6 +510,7 @@ func cmdUp(_ args: Args) throws {
     print("ready in \(secs(t)): \(live.slotID) on :\(live.port), \(stats["footprintMB"] ?? "?") MB")
     print("fixtures (\(fixtures.count)): \(fixtures.isEmpty ? "none; register some in \(ws.config.fixturesFile)" : fixtures.joined(separator: ", "))")
     if let previews = Previews.summary(ws) { print(previews) }
+    if let m = Previews.manifest(ws), let note = Previews.clashNote(m) { print(note) }
     print("live reload: \(Agent.liveStatus(probeSlot: live).map { "off (\($0)); reloads use warm mode" } ?? "on")\(Native.isNative(live) ? " (native: unsigned, no agent needed)" : "")")
     if let note = skillNote() { print(note) }
     testsReady.wait()

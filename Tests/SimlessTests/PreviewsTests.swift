@@ -65,7 +65,7 @@ final class PreviewsTests: XCTestCase {
         return i
     }
 
-    func testNamesAndWhatsLeftOut() {
+    func testNamesAndWhatsLeftOut() throws {
         let g = Previews.generate(input(), skip: [:])
         XCTAssertEqual(g.entries.map(\.name), ["root", "NoteRow.Short", "NoteRow.2", "NoteRow.3", "NoteRow.NoteRow_Previews"])
         XCTAssertEqual(g.entries.first { $0.name == "NoteRow.3" }?.skipped, "a widget or Live Activity preview, not a view")
@@ -100,7 +100,7 @@ final class PreviewsTests: XCTestCase {
         XCTAssertTrue(copy.contains("r.add(\"root\") { SimlessRootView1() }"))
     }
 
-    func testSkippedPreviewsAreLeftOutWithTheReason() {
+    func testSkippedPreviewsAreLeftOutWithTheReason() throws {
         let g = Previews.generate(input(), skip: [.init(file: "NoteRow.swift", name: "NoteRow.Short"): "doesn't compile"])
         XCTAssertEqual(g.entries.first { $0.name == "NoteRow.Short" }?.skipped, "doesn't compile")
         XCTAssertFalse(g.texts["NoteRow.swift"]!.contains("NoteRow.Short"))
@@ -158,20 +158,24 @@ final class PreviewsTests: XCTestCase {
         }
         """
 
-    /// The iOS app and a watchOS app in another folder, each with a `Short` preview in a `NoteRow.swift`.
-    func twoApps() -> PatchScope.Input {
+    /// The iOS app and a watchOS app in another folder, each with a `Short` preview.
+    func twoApps(watchFirst: Bool = false) -> PatchScope.Input {
         var i = PatchScope.Input()
-        i.sources = ["/w/App/NotesApp.swift": app, "/w/App/NoteRow.swift": row,
-                     "/w/Watch/NotesWatchApp.swift": watchApp, "/w/Watch/NoteRow.swift": "import SwiftUI\n\n#Preview(\"Short\") {\n    WatchRow()\n}\n"]
+        let (ios, watch) = watchFirst ? ("/w/B", "/w/A") : ("/w/App", "/w/Watch")
+        i.sources = ["\(ios)/NotesApp.swift": app, "\(ios)/NoteRow.swift": row,
+                     "\(watch)/NotesWatchApp.swift": watchApp, "\(watch)/WatchRow.swift": "import SwiftUI\n\n#Preview(\"Short\") {\n    WatchRow()\n}\n"]
         return i
     }
 
-    func testASecondEntryWithANameTakenGetsANumber() {
+    let twoAppsNames = ["NotesApp.root", "NotesWatchApp.root", "NoteRow.Short", "NoteRow.2", "NoteRow.3", "NoteRow.NoteRow_Previews", "WatchRow.Short"]
+
+    func testANameTwoEntriesShareTakesEachOnesFileName() throws {
         let g = Previews.generate(twoApps(), skip: [:])
-        XCTAssertEqual(g.entries.map(\.name), ["root", "root.2", "NoteRow.Short", "NoteRow.2", "NoteRow.3", "NoteRow.NoteRow_Previews", "NoteRow.Short.2"])
-        XCTAssertEqual(g.entries.map(\.file), ["/w/App/NotesApp.swift", "/w/Watch/NotesWatchApp.swift"] + Array(repeating: "/w/App/NoteRow.swift", count: 4) + ["/w/Watch/NoteRow.swift"])
-        XCTAssertTrue(g.texts["/w/Watch/NotesWatchApp.swift"]!.contains("r.add(\"root.2\") { SimlessRootView2() }"))
-        XCTAssertTrue(g.texts["/w/Watch/NoteRow.swift"]!.contains("r.add(\"NoteRow.Short.2\")"))
+        XCTAssertEqual(g.entries.map(\.name), twoAppsNames)
+        XCTAssertEqual(g.entries.map(\.file), ["/w/App/NotesApp.swift", "/w/Watch/NotesWatchApp.swift"] + Array(repeating: "/w/App/NoteRow.swift", count: 4) + ["/w/Watch/WatchRow.swift"])
+        XCTAssertTrue(g.texts["/w/App/NotesApp.swift"]!.contains("r.add(\"NotesApp.root\") { SimlessRootView1() }"))
+        XCTAssertTrue(g.texts["/w/Watch/NotesWatchApp.swift"]!.contains("r.add(\"NotesWatchApp.root\") { SimlessRootView2() }"))
+        XCTAssertEqual(g.entries.map { $0.app == true }, [true, true, false, false, false, false, false])
     }
 
     func testAnAppThatFailsLeavesOutOnlyItsOwnRoot() throws {
@@ -179,54 +183,162 @@ final class PreviewsTests: XCTestCase {
         let m = try Previews.compileLeavingOut(twoApps()) { gen, _ in
             compiled += 1
             if compiled == 1 { throw SimlessError("patch compile failed\n/w/Watch/NotesWatchApp.swift:2:8: error: no such module 'WatchKit'") }
-            XCTAssertTrue(gen.texts["/w/App/NotesApp.swift"]!.contains("r.add(\"root\")"))
+            XCTAssertTrue(gen.texts["/w/App/NotesApp.swift"]!.contains("r.add(\"NotesApp.root\")"))
             XCTAssertNil(gen.texts["/w/Watch/NotesWatchApp.swift"])
             return "/tmp/previews.dylib"
         }
         XCTAssertEqual(compiled, 2)
-        let roots = m.entries.filter { $0.name == "root" }
-        XCTAssertEqual(roots.map(\.file), ["/w/App/NotesApp.swift", "/w/Watch/NotesWatchApp.swift"])
-        XCTAssertEqual(roots.map(\.skipped), [nil, "doesn't compile outside Xcode's previews: no such module 'WatchKit'"])
-        XCTAssertFalse(m.entries.contains { $0.name == "root.2" })
+        XCTAssertEqual(m.entries.map(\.name), twoAppsNames)   // the same as when both compile
+        XCTAssertEqual(m.entries.filter { $0.name.hasSuffix(".root") }.map(\.skipped),
+                       [nil, "doesn't compile outside Xcode's previews: no such module 'WatchKit'"])
         XCTAssertEqual(Previews.summary(m, root: "/w", manifestPath: "/w/previews.json"),
-                       "previews: 5 of 7 generated; left out: root in Watch/NotesWatchApp.swift (doesn't compile outside Xcode's previews: no such module 'WatchKit'); NoteRow.3 (a widget or Live Activity preview, not a view)")
+                       "previews: 5 of 7 generated; left out: NotesWatchApp.root (doesn't compile outside Xcode's previews: no such module 'WatchKit'); NoteRow.3 (a widget or Live Activity preview, not a view)")
     }
 
-    func testTheAppThatCompilesIsRootWhenTheOneBeforeItFails() throws {
-        var i = PatchScope.Input()
-        i.sources = ["/w/B/NotesApp.swift": app, "/w/A/NotesWatchApp.swift": watchApp]
-        var compiled = 0
-        let m = try Previews.compileLeavingOut(i) { gen, _ in
-            compiled += 1
-            if compiled == 1 {
-                XCTAssertEqual(gen.entries.map(\.name), ["root", "root.2"])
-                throw SimlessError("patch compile failed\n/w/A/NotesWatchApp.swift:2:8: error: no such module 'WatchKit'")
-            }
-            XCTAssertTrue(gen.texts["/w/B/NotesApp.swift"]!.contains("r.add(\"root\")"))
+    func testNamesStayWhenTheAppBeforeFails() throws {
+        var rounds: [[String]] = []
+        let m = try Previews.compileLeavingOut(twoApps(watchFirst: true)) { gen, _ in
+            rounds.append(gen.entries.map(\.name))
+            if rounds.count == 1 { throw SimlessError("patch compile failed\n/w/A/NotesWatchApp.swift:2:8: error: no such module 'WatchKit'") }
             return "/tmp/previews.dylib"
         }
-        XCTAssertEqual(compiled, 2)
-        XCTAssertEqual(m.entries.map(\.name), ["root", "root"])
-        XCTAssertEqual(m.entries.map(\.file), ["/w/A/NotesWatchApp.swift", "/w/B/NotesApp.swift"])
-        XCTAssertEqual(m.entries.map { $0.skipped == nil }, [false, true])
+        let names = ["NotesWatchApp.root", "NotesApp.root", "WatchRow.Short", "NoteRow.Short", "NoteRow.2", "NoteRow.3", "NoteRow.NoteRow_Previews"]
+        XCTAssertEqual(rounds, [names, names])
+        XCTAssertEqual(m.entries.prefix(2).map { $0.skipped == nil }, [false, true])
     }
 
-    func testAPreviewThatFailsLeavesOutOnlyThePreviewOfItsFile() throws {
+    func testAPreviewThatFailsLeavesOutNothingOfAnotherFile() throws {
         var compiled = 0
         let m = try Previews.compileLeavingOut(twoApps()) { gen, _ in
             compiled += 1
             if compiled == 1 { throw SimlessError("patch compile failed\n/w/App/NoteRow.swift:11:5: error: cannot find 'sample' in scope") }
-            XCTAssertTrue(gen.texts["/w/Watch/NoteRow.swift"]!.contains("r.add(\"NoteRow.Short\")"))
+            XCTAssertTrue(gen.texts["/w/Watch/WatchRow.swift"]!.contains("r.add(\"WatchRow.Short\")"))
             return "/tmp/previews.dylib"
         }
         XCTAssertEqual(compiled, 2)
-        let shorts = m.entries.filter { $0.name == "NoteRow.Short" }
-        XCTAssertEqual(shorts.map(\.file), ["/w/App/NoteRow.swift", "/w/Watch/NoteRow.swift"])
-        XCTAssertEqual(shorts.map(\.skipped), ["doesn't compile outside Xcode's previews: cannot find 'sample' in scope", nil])
-        XCTAssertFalse(m.entries.contains { $0.name == "NoteRow.Short.2" })
+        XCTAssertEqual(m.entries.first { $0.name == "NoteRow.Short" }?.skipped, "doesn't compile outside Xcode's previews: cannot find 'sample' in scope")
+        XCTAssertNil(m.entries.first { $0.name == "WatchRow.Short" }?.skipped)
     }
 
-    func testOnlyGeneratesWhatsAsked() {
+    let shortPreview = "import SwiftUI\n\n#Preview(\"Short\") {\n    WatchRow()\n}\n"
+
+    func testOneFileNameInTwoFoldersTakesEachOnesFolder() throws {
+        var i = PatchScope.Input()
+        i.sources = ["/w/App/NoteRow.swift": row, "/w/Watch/NoteRow.swift": shortPreview]
+        var compiled = 0
+        let m = try Previews.compileLeavingOut(i) { _, _ in
+            compiled += 1
+            if compiled == 1 { throw SimlessError("patch compile failed\n/w/Watch/NoteRow.swift:4:5: error: cannot find 'WatchRow' in scope") }
+            return "/tmp/previews.dylib"
+        }
+        XCTAssertEqual(m.entries.map(\.name), ["App.NoteRow.Short", "NoteRow.2", "NoteRow.3", "NoteRow.NoteRow_Previews", "Watch.NoteRow.Short"])
+        XCTAssertEqual(m.entries.first { $0.name == "App.NoteRow.Short" }?.skipped, nil)
+        XCTAssertEqual(m.entries.first { $0.name == "Watch.NoteRow.Short" }?.skipped, "doesn't compile outside Xcode's previews: cannot find 'WatchRow' in scope")
+    }
+
+    func testPreviewsOfOneNameInOneFileAreNumbered() {
+        var i = PatchScope.Input()
+        i.sources = ["/w/App/NoteRow.swift": shortPreview + "\n#Preview(\"Short\") {\n    NoteRow()\n}\n"]
+        let g = Previews.generate(i, skip: [:])
+        XCTAssertEqual(g.entries.map(\.name), ["NoteRow.Short", "NoteRow.Short.2"])
+        XCTAssertTrue(g.clashes.isEmpty)
+    }
+
+    func testOneFolderAndFileNameInTwoPlacesIsLeftOut() throws {
+        var i = PatchScope.Input()
+        i.root = "/w"
+        i.sources = ["/w/a/Views/NoteRow.swift": row, "/w/b/Views/NoteRow.swift": shortPreview]
+        XCTAssertEqual(Previews.generate(i, skip: [:]).clashes.map(\.description),
+                       ["a/Views/NoteRow.swift and b/Views/NoteRow.swift both have a preview named NoteRow.Short; rename one preview, or one of their folders (their fixtures would both be Views.NoteRow.Short)"])
+        // The build goes on without them, and says why they're missing.
+        let m = try Previews.compileLeavingOut(i) { _, _ in "/tmp/previews.dylib" }
+        let left = m.entries.filter { $0.clash == true }
+        XCTAssertEqual(left.map(\.name), ["Views.NoteRow.Short", "Views.NoteRow.Short"])
+        XCTAssertEqual(left.map(\.skipped), Array(repeating: Previews.clashReason, count: 2))
+        XCTAssertNil(m.failure)
+        let note = try XCTUnwrap(Previews.clashNote(m))
+        XCTAssertTrue(note.hasPrefix("note: left out because their fixtures would share a name: a/Views/NoteRow.swift and b/Views/NoteRow.swift both have a preview named NoteRow.Short"))
+        XCTAssertTrue(note.hasSuffix("Rename them and run `simless up` again."))
+    }
+
+    func testTwoAppsInFilesOfOneNameAreLeftOut() {
+        var i = PatchScope.Input()
+        i.root = "/w"
+        i.sources = ["/w/App/Main.swift": app, "/w/Watch/Main.swift": watchApp]
+        XCTAssertEqual(Previews.generate(i, skip: [:]).clashes.map(\.description),
+                       ["App/Main.swift and Watch/Main.swift each have an @main App; rename one of the files (their fixtures would both be Main.root)"])
+    }
+
+    func testARenamedRootThatMeetsAPreviewNameIsLeftOut() {
+        var i = twoApps()
+        i.root = "/w"
+        i.sources["/w/App/NotesApp.swift"] = app + "\n\n#Preview(\"root\") {\n    ContentView()\n}\n"
+        XCTAssertEqual(Previews.generate(i, skip: [:]).clashes.map(\.description),
+                       ["App/NotesApp.swift gives a fixture named NotesApp.root twice; rename the preview"])
+    }
+
+    func testALocalPackagesPreviewTakesNoPartInNames() {
+        var i = PatchScope.Input()
+        i.sources = ["/w/App/ContentView.swift": shortPreview, "/w/Core/ContentView.swift": shortPreview]
+        i.moduleOf = ["/w/Core/ContentView.swift": "Core"]
+        let g = Previews.generate(i, skip: [:])
+        XCTAssertEqual(g.entries.map(\.name), ["ContentView.Short", "ContentView.Short"])
+        XCTAssertTrue(g.clashes.isEmpty)
+        XCTAssertEqual(g.entries.map { $0.skipped == nil }, [true, false])
+        XCTAssertEqual(Previews.summary(.init(dylib: "/tmp/previews.dylib", entries: g.entries), root: "/w", manifestPath: "/w/previews.json"),
+                       "previews: 1 of 2 generated; left out: ContentView.Short in Core/ContentView.swift (it's in a local package; only the app target's previews are generated)")
+    }
+
+    func testAClashOfOneNameDoesntRenameOrLeaveOutOtherEntries() throws {
+        var i = PatchScope.Input()
+        i.root = "/w"
+        i.sources = ["/w/a/Views/NoteRow.swift": row, "/w/b/Views/NoteRow.swift": shortPreview, "/w/WatchRow.swift": row.replacingOccurrences(of: "NoteRow", with: "WatchRow")]
+        let m = try Previews.compileLeavingOut(i) { _, _ in "/tmp/previews.dylib" }
+        XCTAssertFalse(m.entries.contains { $0.clash != true && $0.name.hasPrefix("Views.") })
+        XCTAssertTrue(m.entries.contains { $0.name == "NoteRow.2" && $0.skipped == nil })
+        XCTAssertTrue(m.entries.contains { $0.name == "WatchRow.Short" && $0.skipped == nil })
+        XCTAssertEqual(Set(m.entries.filter { $0.clash == true }.map(\.file)), ["/w/a/Views/NoteRow.swift", "/w/b/Views/NoteRow.swift"])
+    }
+
+    func testNamesNobodySharesStayAsTheyWere() {
+        var i = twoApps()
+        i.sources["/w/x/Card.swift"] = shortPreview
+        let g = Previews.generate(i, skip: [:])
+        XCTAssertTrue(g.clashes.isEmpty)
+        XCTAssertTrue(g.entries.contains { $0.name == "Card.Short" })
+        XCTAssertFalse(g.entries.contains { $0.name.hasSuffix(".2") && $0.name.hasPrefix("Card") })
+        var one = PatchScope.Input()
+        one.sources = ["/w/App/NotesApp.swift": app]
+        XCTAssertEqual(Previews.generate(one, skip: [:]).entries.map(\.name), ["root"])
+    }
+
+    func testAPatchCompilesWhatItAsksForAsTheBuildNamedIt() throws {
+        let m = try Previews.compileLeavingOut(twoApps()) { _, _ in "/tmp/previews.dylib" }
+        var manifest = m
+        let watch = manifest.entries.firstIndex { $0.name == "NotesWatchApp.root" }!
+        manifest.entries[watch].skipped = "doesn't compile outside Xcode's previews: no such module 'WatchKit'"
+        let p = try Previews.patchCode(twoApps(), manifest: manifest, names: ["NotesApp.root", "NotesWatchApp.root"], kept: [:], texts: [:])
+        XCTAssertTrue(p.texts["/w/App/NotesApp.swift"]!.contains("r.add(\"NotesApp.root\")"))
+        XCTAssertNil(p.texts["/w/Watch/NotesWatchApp.swift"])
+    }
+
+    func testAPatchIgnoresAClashItDoesntAskFor() throws {
+        var i = twoApps()
+        i.sources["/w/x/Views/Card.swift"] = shortPreview
+        i.sources["/w/y/Views/Card.swift"] = shortPreview
+        XCTAssertFalse(Previews.generate(i, skip: [:]).clashes.isEmpty)
+        let p = try Previews.patchCode(i, manifest: nil, names: ["WatchRow.Short"], kept: [:], texts: [:])
+        XCTAssertTrue(p.texts["/w/Watch/WatchRow.swift"]!.contains("r.add(\"WatchRow.Short\")"))
+        XCTAssertThrowsError(try Previews.patchCode(i, manifest: nil, names: ["Views.Card.Short"], kept: [:], texts: [:]))
+    }
+
+    func testAPatchForANameTheSourcesNoLongerGiveSaysToRunUp() {
+        XCTAssertThrowsError(try Previews.patchCode(twoApps(), manifest: nil, names: ["root"], kept: [:], texts: [:])) { error in
+            XCTAssertEqual("\(error)", "root isn't a preview of the current sources (the names changed since simless up); run simless up")
+        }
+    }
+
+    func testOnlyGeneratesWhatsAsked() throws {
         let g = Previews.generate(input(), skip: [:], only: ["NoteRow.2"])
         XCTAssertEqual(g.entries.map(\.name), ["NoteRow.2"])
         XCTAssertNil(g.texts["NotesApp.swift"])

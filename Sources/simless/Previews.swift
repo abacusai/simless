@@ -25,6 +25,10 @@ enum Previews {
         var file: String
         var line: Int
         var skipped: String?
+        /// True for `root`, an App's first window.
+        var app: Bool? = nil
+        /// True when `skipped` is a name that another entry has too.
+        var clash: Bool? = nil
     }
 
     struct Manifest: Codable {
@@ -32,6 +36,8 @@ enum Previews {
         var entries: [Entry]
         /// Why the previews have no library although some weren't left out.
         var failure: String?
+        /// What to rename, for the entries left out for sharing a name.
+        var clashes: [String]? = nil
     }
 
     static func dir(_ ws: Workspace) -> String { "\(ws.work)/previews" }
@@ -87,50 +93,108 @@ enum Previews {
     struct Generated {
         var texts: [String: String] = [:]   // file -> what the dylib compiles of it
         var entries: [Entry] = []
-        var keys: [Key] = []                // each entry's, by index
         var calls: [String] = []            // registration functions, in order
         var ranges: [String: [(entry: Int, lines: ClosedRange<Int>)]] = [:]
+        var clashes: [NameClash] = []       // names that two entries still share
     }
 
-    /// A preview or root by its file and its name before `generate` makes it
-    /// distinct: what a compile error leaves out, so an error in one file never
-    /// leaves out an entry of another.
+    /// Entries that still share a name after `distinctNames`. They are all
+    /// left out: which of them should keep the name is not for simless to pick.
+    struct NameClash: Error, CustomStringConvertible {
+        let name: String
+        let description: String
+        var indices: [Int] = []
+    }
+
+    /// A preview or root by its file and its name: what a compile error
+    /// leaves out, so an error in one file never leaves out an entry of another.
     struct Key: Hashable {
         var file: String
         var name: String
     }
 
-    /// The registration code for every preview and the root, leaving out
-    /// `skip`, or only for `only`, keeping `keepAlso`'s chunks of each file too.
-    ///
-    /// Names: `root` for a `@main` App, `<File>.<preview name or number>` for a
-    /// preview. Of the entries that compile, the first with a name keeps it, as
-    /// the first `root` did, and each later one gets the lowest `.<n>` from 2 up
-    /// that no entry has (`root.2`, `LoginView.Error.2`). Files with `@main` come
-    /// first, then by path. An entry left out keeps its name, and registers none.
-    static func generate(_ input: PatchScope.Input, skip: [Key: String], only: Set<String>? = nil,
-                         keepAlso: [String: Set<Int>] = [:]) -> Generated {
-        let g = PatchScope.graph(input)
-        var out = Generated()
-        // The App's file first, so `root` comes before the previews.
+    /// An entry as the scan finds it: `root` for a `@main` App,
+    /// `<File>.<preview name or number>` for a preview. `counts` is false for
+    /// one that is never generated (in a local package).
+    struct Scanned {
+        var file: String
+        var name: String
+        var isApp: Bool
+        var counts: Bool
+    }
+
+    /// The names of `scanned`, by index, made distinct. Only entries that count
+    /// take part, all of them whether they compile or not, so a name never
+    /// changes when another entry starts or stops compiling:
+    /// - Apps that share a name are each `<File>.root`.
+    /// - Previews in two or more files that share a name are each
+    ///   `<folder>.<name>`, the folder the file is in.
+    /// - Previews in one file that share a name: the first keeps it, the next
+    ///   are `<name>.2`, `<name>.3`.
+    /// Names still shared after that are clashes, with paths relative to `root`.
+    static func distinctNames(_ scanned: [Scanned], root: String) -> (names: [String], clashes: [NameClash]) {
+        var names = scanned.map(\.name)
+        let counted = scanned.indices.filter { scanned[$0].counts }
+        func base(_ f: String) -> String { ((f as NSString).lastPathComponent as NSString).deletingPathExtension }
+        func folder(_ f: String) -> String { ((f as NSString).deletingLastPathComponent as NSString).lastPathComponent }
+        for (name, all) in Dictionary(grouping: counted, by: { scanned[$0].name }) where all.count > 1 {
+            let apps = all.filter { scanned[$0].isApp }, previews = all.filter { !scanned[$0].isApp }
+            if apps.count > 1 { for i in apps { names[i] = "\(base(scanned[i].file)).\(name)" } }
+            guard previews.count > 1 else { continue }
+            let files = Set(previews.map { scanned[$0].file })
+            var inFile: [String: Int] = [:]
+            for i in previews.sorted() {
+                let f = scanned[i].file
+                inFile[f, default: 0] += 1
+                names[i] = (files.count > 1 ? "\(folder(f))." : "") + name + (inFile[f]! > 1 ? ".\(inFile[f]!)" : "")
+            }
+        }
+        func relative(_ f: String) -> String { f.hasPrefix(root + "/") ? String(f.dropFirst(root.count + 1)) : f }
+        var groups: [String: [Int]] = [:]
+        for i in counted { groups[names[i], default: []].append(i) }
+        var clashes: [NameClash] = []
+        var seen = Set<String>()
+        for i in counted where groups[names[i]]!.count > 1 && seen.insert(names[i]).inserted {
+            let members = groups[names[i]]!
+            var files: [String] = []
+            for m in members where !files.contains(relative(scanned[m].file)) { files.append(relative(scanned[m].file)) }
+            let list = files.count == 2 ? "\(files[0]) and \(files[1])" : files.joined(separator: ", ")
+            let both = files.count == 2 ? "both" : "all"
+            let why: String
+            if members.allSatisfy({ scanned[$0].isApp }) {
+                why = "\(list) each have an @main App; rename one of the files (their fixtures would \(both) be \(names[i]))"
+            } else if members.allSatisfy({ !scanned[$0].isApp }), Set(members.map { scanned[$0].name }).count == 1 {
+                why = "\(list) \(both) have a preview named \(scanned[i].name); rename one preview, or one of their folders (their fixtures would \(both) be \(names[i]))"
+            } else {
+                let previews = Set(members.filter { !scanned[$0].isApp }.map { relative(scanned[$0].file) }).sorted().joined(separator: ", ")
+                why = files.count == 1
+                    ? "\(list) gives a fixture named \(names[i]) twice; rename the preview"
+                    : "\(list) \(both) give a fixture named \(names[i]); rename the preview in \(previews)"
+            }
+            clashes.append(NameClash(name: names[i], description: why, indices: members))
+        }
+        return (names, clashes)
+    }
+
+    private struct Found {
+        var entry: Entry
+        var chunk: Int
+        var span: ClosedRange<Int>
+        var fn: String
+        var make: (String) -> Result<String, SimlessError>
+    }
+
+    /// Every preview and App in `input`, with its distinct name, in order: the
+    /// App's file first, so `root` comes before the previews, then by path.
+    private static func scan(_ input: PatchScope.Input, graph g: PatchScope.Graph) -> (found: [Found], clashes: [NameClash]) {
         let files = input.sources.keys.sorted { a, b in
             let (ma, mb) = (input.sources[a]!.contains("@main"), input.sources[b]!.contains("@main"))
             return ma != mb ? ma : a < b
-        }
-        struct Found {
-            var entry: Entry
-            var key: Key
-            var chunk: Int
-            var span: ClosedRange<Int>
-            var fn: String
-            var make: (String) -> Result<String, SimlessError>
-            var made: Result<String, SimlessError>
         }
         var found: [Found] = []
         for file in files {
             guard let text = input.sources[file], let cs = g.chunksByFile[file] else { continue }
             let base = ((file as NSString).lastPathComponent as NSString).deletingPathExtension
-            let inPackage = input.moduleOf[file].map { $0 != input.appModule } == true
             var number = 0
             for (i, c) in cs.enumerated() {
                 let isPreview = c.kind == .preview || (c.kind == .type && c.inherits.contains("PreviewProvider"))
@@ -152,34 +216,41 @@ enum Previews {
                     name = "\(base).\(previewLabel(c.text) ?? String(number))"
                     make = { preview(c.text, name: $0, fn: fn) }
                 }
-                let made: Result<String, SimlessError> =
-                    inPackage ? .failure(SimlessError("it's in a local package; only the app target's previews are generated"))
-                    : skip[Key(file: file, name: name)].map { .failure(SimlessError($0)) } ?? make(name)
-                found.append(Found(entry: Entry(name: name, file: file, line: line), key: Key(file: file, name: name), chunk: i, span: span, fn: fn, make: make, made: made))
+                found.append(Found(entry: Entry(name: name, file: file, line: line, app: isApp ? true : nil), chunk: i, span: span, fn: fn, make: make))
             }
         }
-        // A later entry that compiles with a name taken gets a distinct one.
-        let names = Set(found.map(\.entry.name))
-        var given: [String: Int] = [:]
-        var taken = Set<String>()
-        for i in found.indices {
-            guard case .success = found[i].made else { continue }
-            let name = found[i].entry.name
-            given[name, default: 0] += 1
-            guard given[name]! > 1 else { taken.insert(name); continue }
-            var n = given[name]!
-            while names.contains("\(name).\(n)") || taken.contains("\(name).\(n)") { n += 1 }
-            found[i].entry.name = "\(name).\(n)"
-            found[i].made = found[i].make(found[i].entry.name)
-            taken.insert(found[i].entry.name)
-        }
+        let scanned = found.map { Scanned(file: $0.entry.file, name: $0.entry.name, isApp: $0.entry.app == true, counts: !inPackage(input, $0.entry.file)) }
+        let (names, clashes) = distinctNames(scanned, root: input.root)
+        for i in found.indices { found[i].entry.name = names[i] }
+        for c in clashes { for i in c.indices { found[i].entry.skipped = clashReason; found[i].entry.clash = true } }
+        return (found, clashes)
+    }
+
+    private static func inPackage(_ input: PatchScope.Input, _ file: String) -> Bool {
+        input.moduleOf[file].map { $0 != input.appModule } == true
+    }
+
+    /// The registration code for every preview and the root, leaving out
+    /// `skip`, or only for `only`, keeping `keepAlso`'s chunks of each file too.
+    /// Names are `scan`'s; `clashes` lists the ones still shared.
+    static func generate(_ input: PatchScope.Input, skip: [Key: String], only: Set<String>? = nil,
+                         keepAlso: [String: Set<Int>] = [:]) -> Generated {
+        let g = PatchScope.graph(input)
+        var out = Generated()
+        let (found, clashes) = scan(input, graph: g)
+        out.clashes = clashes
+        let files = found.map(\.entry.file).reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }
         for file in files {
             guard let text = input.sources[file], let cs = g.chunksByFile[file], let keys = g.nodeOf[file], let first = cs.first else { continue }
             var replaced: [Int: String] = [:]
             for f in found where f.entry.file == file {
                 if let only, !only.contains(f.entry.name) { continue }
                 var entry = f.entry
-                switch f.made {
+                let made: Result<String, SimlessError> = inPackage(input, file)
+                    ? .failure(SimlessError("it's in a local package; only the app target's previews are generated"))
+                    : entry.clash == true ? .failure(SimlessError(clashReason))
+                    : skip[Key(file: file, name: entry.name)].map { .failure(SimlessError($0)) } ?? f.make(entry.name)
+                switch made {
                 case .success(let code):
                     replaced[f.chunk] = code
                     out.calls.append(f.fn)
@@ -188,7 +259,6 @@ enum Previews {
                     entry.skipped = why.description
                 }
                 out.entries.append(entry)
-                out.keys.append(f.key)
             }
             guard !replaced.isEmpty else { continue }
             // The file's private declarations the generated code uses stay; the
@@ -400,7 +470,7 @@ enum Previews {
         if let failure = m.failure { throw SimlessError(failure) }
         if m.dylib != nil {
             let made = m.entries.filter { $0.skipped == nil }.count
-            Log.step("previews: \(made) fixture(s) from #Preview\(m.entries.contains { $0.name == "root" && $0.skipped == nil } ? " and the App" : "") in \(secs(t))")
+            Log.step("previews: \(made) fixture(s) from #Preview\(m.entries.contains { $0.app == true && $0.skipped == nil } ? " and the App" : "") in \(secs(t))")
         }
         return m
     }
@@ -413,13 +483,20 @@ enum Previews {
                                   compile: (Generated, String) throws -> String) throws -> Manifest {
         var skip: [Key: String] = [:]
         var lastError: SimlessError?
+        func prelude(_ gen: Generated) -> String {
+            let calls = gen.calls.map { "    \($0)(r)" }.joined(separator: "\n")
+            return helpers + "\n" + registrations + "\n\n@MainActor func simlessRegisterPreviews(_ r: SimlessRegistry) {\n\(calls)\n}\n"
+        }
+        func clashes(_ gen: Generated) -> [String]? { gen.clashes.isEmpty ? nil : gen.clashes.map(\.description) }
+        func key(_ e: Entry) -> Key { Key(file: e.file, name: e.name) }
+        func firstError(_ error: SimlessError?) -> String {
+            (error?.description.split(separator: "\n").first { $0.contains("error:") } ?? "").trimmingCharacters(in: .whitespaces)
+        }
         for _ in 0..<rounds {
             let gen = generate(input, skip: skip)
-            guard !gen.calls.isEmpty else { return Manifest(dylib: nil, entries: gen.entries) }
-            let calls = gen.calls.map { "    \($0)(r)" }.joined(separator: "\n")
-            let prelude = helpers + "\n" + registrations + "\n\n@MainActor func simlessRegisterPreviews(_ r: SimlessRegistry) {\n\(calls)\n}\n"
+            guard !gen.calls.isEmpty else { return Manifest(dylib: nil, entries: gen.entries, clashes: clashes(gen)) }
             do {
-                return Manifest(dylib: try compile(gen, prelude), entries: gen.entries)
+                return Manifest(dylib: try compile(gen, prelude(gen)), entries: gen.entries, clashes: clashes(gen))
             } catch let error as SimlessError where error.description.hasPrefix("patch compile failed") {
                 // Leave out the previews the errors are in; an error elsewhere in
                 // a file (a helper it keeps) leaves out the file's previews.
@@ -431,8 +508,8 @@ enum Previews {
                     let message = parts[4].trimmingCharacters(in: .whitespaces)
                     let inFile = gen.ranges[file] ?? []
                     let hit = inFile.filter { $0.lines.contains(n) }
-                    for (e, _) in hit.isEmpty ? inFile : hit where skip[gen.keys[e]] == nil {
-                        skip[gen.keys[e]] = "doesn't compile outside Xcode's previews: \(message)"
+                    for (e, _) in hit.isEmpty ? inFile : hit where skip[key(gen.entries[e])] == nil {
+                        skip[key(gen.entries[e])] = "doesn't compile outside Xcode's previews: \(message)"
                         blamed += 1
                     }
                 }
@@ -442,21 +519,35 @@ enum Previews {
         }
         // The last round can leave out every preview that remained.
         let gen = generate(input, skip: skip)
-        guard !gen.calls.isEmpty else { return Manifest(dylib: nil, entries: gen.entries) }
+        guard !gen.calls.isEmpty else { return Manifest(dylib: nil, entries: gen.entries, clashes: clashes(gen)) }
         let firstError = lastError?.description.split(separator: "\n").first { $0.contains("error:") } ?? ""
         return Manifest(dylib: nil, entries: gen.entries,
-                        failure: "previews still don't compile after \(rounds) rounds (\(skip.count) left out for compile errors); \(firstError.trimmingCharacters(in: .whitespaces))")
+                        failure: "previews still don't compile after \(rounds) rounds (\(skip.count) left out for compile errors); \(firstError.trimmingCharacters(in: .whitespaces))",
+                        clashes: clashes(gen))
     }
 
     /// For a hot reload that renders previews: their files as the patch
     /// compiles them (with what the patch keeps of them anyway), and the
-    /// registrations to run after the build's. It generates from every file the
-    /// build did, with what the build left out, so each name is the build's.
-    static func patchCode(ws: Workspace, names: [String], kept: [String: Set<Int>], texts: [String: String])
+    /// registrations to run after the build's.
+    static func patchCode(ws: Workspace, names: [String], kept: [String: Set<Int>], texts: [String: String]) throws
         -> (texts: [String: String], prelude: String, entry: String) {
-        let skip = Dictionary((manifest(ws)?.entries ?? []).compactMap { e in e.skipped.map { (Key(file: e.file, name: e.name), $0) } },
+        try patchCode(input(ws), manifest: manifest(ws), names: names, kept: kept, texts: texts)
+    }
+
+    /// It generates from every file the build did, with what the build left
+    /// out, so each name is the build's. A clash of a name not asked for
+    /// doesn't stop it. A name asked for that the sources no longer give
+    /// (changed since `simless up`) does.
+    static func patchCode(_ input: PatchScope.Input, manifest: Manifest?, names: [String], kept: [String: Set<Int>],
+                          texts: [String: String]) throws -> (texts: [String: String], prelude: String, entry: String) {
+        let skip = Dictionary((manifest?.entries ?? []).compactMap { e in e.skipped.map { (Key(file: e.file, name: e.name), $0) } },
                               uniquingKeysWith: { a, _ in a })
-        let gen = generate(input(ws), skip: skip, only: Set(names), keepAlso: kept)
+        let gen = generate(input, skip: skip, only: Set(names), keepAlso: kept)
+        if let clash = gen.clashes.first(where: { names.contains($0.name) }) { throw clash }
+        let made = Set(gen.entries.map(\.name))
+        if let missing = names.first(where: { !made.contains($0) }) {
+            throw SimlessError("\(missing) isn't a preview of the current sources (the names changed since simless up); run simless up")
+        }
         let calls = gen.calls.map { "        \($0)(r)" }.joined(separator: "\n")
         return (texts.merging(gen.texts) { $1 }, helpers, Patch.registerPreviews + "\n" + calls)
     }
@@ -467,21 +558,40 @@ enum Previews {
 
     /// Loads the previews into a host that just started (before the newest
     /// hot-reload patch, whose entry registers them again).
-    static func load(_ slot: SlotRecord) {
-        guard let ws = try? Workspace.load(at: slot.worktree), let m = manifest(ws), let dylib = m.dylib, exists(dylib) else { return }
+    /// Returns why they weren't loaded, or nil.
+    @discardableResult
+    static func load(_ slot: SlotRecord) -> String? {
+        guard let ws = try? Workspace.load(at: slot.worktree), let m = manifest(ws) else { return "no previews were built" }
+        guard let dylib = m.dylib, exists(dylib) else { return m.failure ?? "the previews build made no library" }
         // Once per host process: `up` and the launch it does may both get here.
         let marker = "\(slot.dir)/previews-loaded", mine = "\(slot.stats()?["pid"] ?? 0) \(dylib)"
-        if (try? String(contentsOfFile: marker, encoding: .utf8)) == mine { return }
+        if (try? String(contentsOfFile: marker, encoding: .utf8)) == mine { return nil }
         // The host deletes what it loads: hand it a copy.
         let copy = "\(dir(ws))/load-\(UUID().uuidString.prefix(8)).dylib"
-        guard (try? FileManager.default.copyItem(atPath: dylib, toPath: copy)) != nil else { return }
+        guard (try? FileManager.default.copyItem(atPath: dylib, toPath: copy)) != nil else { return "could not copy \(dylib)" }
         defer { try? FileManager.default.removeItem(atPath: copy) }
         do {
-            if let why = try Patch.live(dylib: copy, slot: slot) { Log.info("  note: fixtures from #Preview blocks not loaded (\(why))") }
-            else { try? mine.write(toFile: marker, atomically: true, encoding: .utf8) }
+            if let why = try Patch.live(dylib: copy, slot: slot) {
+                Log.info("  note: fixtures from #Preview blocks not loaded (\(why))")
+                return why
+            }
+            try? mine.write(toFile: marker, atomically: true, encoding: .utf8)
+            return nil
         } catch {
             Log.info("  note: fixtures from #Preview blocks not loaded (\(error))")
+            return "\(error)"
         }
+    }
+
+    /// Why an entry that shares its name is left out.
+    static let clashReason = "its fixture name is also another entry's, so none of them is built (see the note)"
+
+    /// What `simless up` says about entries left out for sharing a name, with
+    /// how to fix it, or nil when none was.
+    static func clashNote(_ m: Manifest) -> String? {
+        guard let why = m.clashes, !why.isEmpty else { return nil }
+        return "note: left out because their fixtures would share a name: " + why.joined(separator: "; ")
+            + ". Rename them and run `simless up` again."
     }
 
     /// One line for `simless up`: what was generated and what was left out.

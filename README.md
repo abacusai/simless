@@ -156,7 +156,7 @@ SimlessHost.startIfRequested()
 #endif
 ```
 
-Some fixtures come for free. `root` is the app's first window, as its `@main` App builds it, and every `#Preview` block (and `PreviewProvider`) is a fixture named `<File>.<preview name or number>`, like `LoginView.Error` or `NoteRow.2`. `simless up` compiles them against the build, and `simless render all` lists them after yours. A preview that can't be built outside Xcode is left out, and `up` says which and why.
+Some fixtures come for free. `root` is the app's first window, as its `@main` App builds it, and every `#Preview` block (and `PreviewProvider`) is a fixture named `<File>.<preview name or number>`, like `LoginView.Error` or `NoteRow.2`. A name that nothing else has stays as it is. When names are shared, two `@main` Apps are each `<file name>.root` (`DemoApp.root`, `DemoWatchApp.root`), previews in two files are each `<folder>.<name>` (`Screens.LoginView.Error`, `Watch.LoginView.Error`), and previews in one file are `<name>`, `<name>.2`. simless counts every one it finds in the app target, whether it compiles or not, so a name doesn't change when another one starts or stops compiling. When two still share a name after that, `simless up` leaves them out, says which and what to rename, and carries on. `simless up` compiles them against the build, and `simless render all` lists them after yours. A preview that can't be built outside Xcode is left out, and `up` says which and why.
 
 Register the screens agents should be able to render, each in a deterministic state:
 
