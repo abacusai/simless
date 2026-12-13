@@ -12,6 +12,8 @@
 //   in-process (Swift Testing through its ABI entry point, XCTest through its
 //   runtime), streaming events to `simless test`. No xcodebuild launch per run.
 // - UI automation for `simless test` UI tests (UIAutomation.swift).
+// - The render server for an app without SimlessKit: Templates/SimlessKit.swift,
+//   built into the runtime with SIMLESS_RUNTIME, started on SIMLESS_RENDER_SERVER=1.
 //
 // Protocol: newline-delimited JSON on 127.0.0.1:$SIMLESS_RUNTIME_PORT.
 
@@ -73,6 +75,10 @@ public func simlessRuntimeStart() {
             DeviceModel.watchSupported()
         }
     }
+    // A host of an app built without SimlessKit: the kit's code, built into the
+    // runtime, does the kit's part. It hides the host, and serves renders when
+    // simless launched it with --simless-port.
+    if env["SIMLESS_RENDER_SERVER"] == "1" { MainActor.assumeIsolated { SimlessHost.startIfRequested() } }
     if let port = env["SIMLESS_RUNTIME_PORT"].flatMap({ UInt16($0) }) {
         // A host is a hidden background app, which macOS naps: timers slow
         // down and work drops to background priority. Tests run it at full speed.
@@ -85,7 +91,7 @@ public func simlessRuntimeStart() {
 
 private var appNapOff: NSObjectProtocol?
 
-/// `simless act` in a render host: SimlessKit hands over each `ui.*` request
+/// `simless act` in a render host: SimlessKit (the app's, or the runtime's own copy) hands over each `ui.*` request
 /// (one JSON line) with the window the fixture is in, and gets the answer,
 /// as a JSON line, on the main thread.
 @_cdecl("simless_runtime_ui")

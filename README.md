@@ -67,7 +67,7 @@ simless skill install                                       # optional: the Clau
 
 # Set up your app (once per repository)
 cd <your-app-repo>
-simless init        # writes .simless.json, the render host kit and a fixtures file
+simless init        # writes .simless.json, nothing else
 simless up          # builds the app and starts its host
 
 # Use it
@@ -142,41 +142,37 @@ That's all. Older versions ran the app as a signed "Designed for iPad" install, 
 
 ## Set up an app
 
-`simless init` creates:
-
-- `.simless.json`
-- `<App>/Simless/SimlessKit.swift`: the render host. It's generated, `#if DEBUG` only, and does nothing unless simless launches the app.
-- `<App>/Simless/SimlessFixtures.swift`: your screens.
-
-It also adds one call to your `@main` App's `init()` (pass `--no-hook` to skip that):
-
-```swift
-#if DEBUG && os(iOS)
-SimlessHost.startIfRequested()
-#endif
-```
+`simless init` writes `.simless.json`, and that's all. Your app needs no simless code: SimlessRuntime, which simless injects into every host it starts, serves the renders.
 
 Some fixtures come for free. `root` is the app's first window, as its `@main` App builds it, and every `#Preview` block (and `PreviewProvider`) is a fixture named `<File>.<preview name or number>`, like `LoginView.Error` or `NoteRow.2`. A name that nothing else has stays as it is. When names are shared, two `@main` Apps are each `<file name>.root` (`DemoApp.root`, `DemoWatchApp.root`), previews in two files are each `<folder>.<name>` (`Screens.LoginView.Error`, `Watch.LoginView.Error`), and previews in one file are `<name>`, `<name>.2`. simless counts every one it finds in the app target, whether it compiles or not, so a name doesn't change when another one starts or stops compiling. When two still share a name after that, `simless up` leaves them out, says which and what to rename, and carries on. `simless up` compiles them against the build, and `simless render all` lists them after yours. A preview that can't be built outside Xcode is left out, and `up` says which and why.
 
-Register the screens agents should be able to render, each in a deterministic state:
+For more screens, or screens in a set state, add `<App>/Simless/SimlessFixtures.swift` (the folder is `kitDir` in `.simless.json`) and register them there, each in a deterministic state. Keep the whole file under `#if SIMLESS`: only the dylibs simless compiles use it, so your own builds skip it, and the builds simless runs leave it out by name.
 
 ```swift
+#if SIMLESS
+import SwiftUI
+
 @MainActor
 func simlessFixtures(_ r: SimlessRegistry) {
     r.add("Settings") { SettingsView().environmentObject(SettingsStore.preview) }
     r.add("NoteList.empty") { NoteListView(notes: []) }
     r.add("NoteList.long") { NoteListView(notes: .fixture(count: 50)) }
 }
+#endif
 ```
 
-Then run `simless up`. `simless init` puts the kit in a folder Xcode syncs for the app target (Xcode 16's synchronized folders, also when they sit inside classic groups). When the target has none, it says so, and you add the two files to the app target first. Render hosts get no network: every request the app makes through `URLSession` fails as if the Mac were offline, and the render lists what was blocked (see `network` under [Options](#options-in-simlessjson) to allow or stub hosts). If app startup has other side effects a background host shouldn't trigger (an SDK starting up, writing to a shared service), guard them with `SimlessHost.isActive`.
+Then run `simless up`. Render hosts get no network: every request the app makes through `URLSession` fails as if the Mac were offline, and the render lists what was blocked (see `network` under [Options](#options-in-simlessjson) to allow or stub hosts). If app startup has other side effects a background host shouldn't trigger (an SDK starting up, writing to a shared service), guard them with `ProcessInfo.processInfo.arguments.contains("--simless-port")`.
+
+**Apps set up by an older simless** carry `SimlessKit.swift` and a `SimlessHost.startIfRequested()` hook in the App's `init()`. They keep working as they are, and `simless init` keeps the kit up to date. `simless init --remove-kit` takes the kit and the hook out and puts the fixtures file under `#if SIMLESS`. It changes nothing when other code still uses `SimlessHost` (`SimlessHost.isActive`, say), and lists each line to change instead. `simless init --kit` adds the kit and the hook to an app, which only `simless calibrate` needs, since SimlessRuntime isn't loaded in the iOS Simulator.
 
 Live reload works out of the box: simless puts each patch in the host's own temp folder and the host loads it, in about 0.2 s after the compile. (The `dfi` mode runs the app in the Mac's app sandbox, where simless can't place files. There, `simless agent install` and Full Disk Access for SimlessAgent take hot reload from about 10 s to about 2 s. [Why it needs this](docs/architecture.md#5-simlessagent-and-its-security-model).)
 
 ## Commands
 
 ```
-simless init [--no-hook]          set up a repo
+simless init                      set up a repo: writes .simless.json only
+      [--kit [--no-hook]]         also SimlessKit, a fixtures file and the App hook (simless calibrate needs them)
+      [--remove-kit]              take out the SimlessKit and App hook an older simless added
       [--template <dir>]          an xcodegen app template instead: kit and config only, no project edits
 simless up [--no-tests] [--json]  build, prepare this worktree's host, start it, and prepare local packages'
                                   tests and the test hosts, so the first `simless test` only runs tests
@@ -221,7 +217,7 @@ simless version                   version, Xcode and macOS
 
 `--locale hr` relaunches the host with that language and region (about 1 s), so one fixture covers every language. `--text-size ax5` sets the Dynamic Type size the view sees, and text scales with it like on an iPhone. `--settle <ms>` gives a screen time for its async work (`.task`, loads) before the tree is read. Without it, a render that changes after its first read (a List that appears once data loads) is read again until it holds still, and a screen of 5 elements or fewer gets one more look 100 ms later. Either way the render says so.
 
-`simless act Settings tap "Push notifications"` renders the fixture, works it like a finger and a keyboard would, and prints the tree afterwards (`"Push notifications" = "0"`). It uses the same automation as `simless test ui`: a tap is an accessibility activation where the element has an action and a real touch elsewhere, and `type` focuses the field first, so SwiftUI text fields take typing and their bindings update. Steps chain in one call and each one is reported as done or not, with what's on screen when an element isn't found. It needs kit 5 (`simless init`).
+`simless act Settings tap "Push notifications"` renders the fixture, works it like a finger and a keyboard would, and prints the tree afterwards (`"Push notifications" = "0"`). It uses the same automation as `simless test ui`: a tap is an accessibility activation where the element has an action and a real touch elsewhere, and `type` focuses the field first, so SwiftUI text fields take typing and their bindings update. Steps chain in one call and each one is reported as done or not, with what's on screen when an element isn't found. In an app with SimlessKit, it needs kit 5 (`simless init` updates it).
 
 `simless test` prints failures and crashes as they happen, with the crash's message and file, and a progress line every 10 s. `simless test all` runs the app's test targets and every local package's, in warm hosts with tests in parallel. A big run is spread over several hosts (`--hosts`), because main-actor tests run one at a time per process. Targets are spread by how long each took in the last run, and a target that takes half again as long as any other gets a host to itself. A target with many classes is split over hosts by class too (up to 6 hosts, half the cores), so an app with one big test target uses the Mac: the first of its hosts runs whatever the others don't, so a class the split didn't see still runs. Those times are kept per repository, so a new worktree or a run after `simless clean` spreads well too. A test that crashes the host or runs longer than `--timeout` (default 600 s, like Xcode, and 120 s with `--agent` or `SIMLESS_AGENT=1`, so an agent doesn't wait out a hung test) is reported with its name and the crash's frames, and a fresh host runs only what didn't finish. A few failures (up to 30) run again alone, and a test that passes then is reported as flaky. A `--skip` that didn't match anything gets a note with the id formats.
 
@@ -405,7 +401,7 @@ simless also cleans up after itself, so nothing piles up between runs or after a
 - **Patches:** only the newest 3 are kept, and patch files are deleted as soon as they're loaded.
 - **Compile cache:** the shared Xcode compilation cache is cleared above 8 GB, and when a build finds it damaged (after a full disk, say), simless clears it and builds again.
 - **Total disk:** everything simless keeps across worktrees stays under 25 GB (`SIMLESS_DISK_LIMIT_GB`, then a project's `diskLimitGB`, change it). When `simless up` finds more, the builds and slots of the worktrees that used simless least recently go first, never one used in the last hour, then the shared compilation cache (skipped while a build is using it).
-- **Your repository** gets nothing from simless outside the two kit files and `.simless.json`. Package manifests are read with SwiftPM's scratch folder in the cache, not a `.build` next to your package.
+- **Your repository** gets nothing from simless outside `.simless.json` (and the kit files, in an app that has them). Package manifests are read with SwiftPM's scratch folder in the cache, not a `.build` next to your package.
 - **Timing history** (how long each test target took, per repository) is kept in `~/Library/Application Support/Simless/history`, a few KB, so a run after a clean still spreads its targets well.
 - **Generated files** next to your project are git-excluded and removed by `simless clean`.
 

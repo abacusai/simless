@@ -317,6 +317,32 @@ struct SlotRecord: Codable {
     var covered: [String]?      // fixtures the newest patch renders with the edits
     var stale: [String]?        // fixtures that reach an edit the newest patch doesn't cover
     var kind: String?           // nil: the render host. "test": unit tests. "ui1"...: UI test app hosts
+    var builtWithKit: Bool?     // whether the installed build has SimlessKit; nil: a record from before it was kept
+    /// Whether the installed build serves renders with the app's SimlessKit, or
+    /// SimlessRuntime does. The slot's folder keeps the answer too
+    /// (`kitlessMarker`): an older simless rewrites the shared state without
+    /// fields it doesn't know. With neither, the record is from a simless that
+    /// needed the kit in every app.
+    /// The folder counts only for a record that has a build: a new record for an
+    /// old slot folder starts without the marker (`GlobalState.slot`).
+    var kitInBuild: Bool { builtWithKit ?? !(builtAt > 0 && exists(kitlessMarker)) }
+    var kitlessMarker: String { "\(dir)/kitless-build" }
+    /// Where the installed build's kit is, from the worktree root, when it has one.
+    var kitPath: String? { try? String(contentsOfFile: "\(dir)/kit-path.txt", encoding: .utf8) }
+
+    /// Records the mode of the build the slot gets, in the record and in its
+    /// folder, with where its kit is (`kitPath`), if it has one.
+    mutating func recordBuild(withKit: Bool, kitPath: String? = nil) throws {
+        builtWithKit = withKit
+        try? FileManager.default.removeItem(atPath: "\(dir)/kit-path.txt")
+        if withKit {
+            try? FileManager.default.removeItem(atPath: kitlessMarker)
+            if let kitPath { try mkdirp(dir); try kitPath.write(toFile: "\(dir)/kit-path.txt", atomically: true, encoding: .utf8) }
+        } else {
+            try mkdirp(dir)
+            FileManager.default.createFile(atPath: kitlessMarker, contents: nil)
+        }
+    }
     var slotID: String { "\(bundleBase).simless\(n)\(kind.map { "-" + $0 } ?? "")" }
     var dir: String { "\(Paths.slots)/\(slotID)" }
 }
@@ -349,6 +375,9 @@ struct GlobalState: Codable {
             let port = try freePort(avoiding: Set(s.slots.map(\.port)))
             var r = SlotRecord(bundleBase: bundleBase, n: n, worktree: worktree, port: port)
             r.kind = kind
+            // The folder may be left from a slot of this number before: not its build's mode.
+            try? FileManager.default.removeItem(atPath: r.kitlessMarker)
+            try? FileManager.default.removeItem(atPath: "\(r.dir)/kit-path.txt")
             s.slots.append(r)
             try s.save()
             return r

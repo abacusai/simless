@@ -19,6 +19,8 @@ enum RuntimeHost {
             : (try? FileManager.default.contentsOfDirectory(atPath: "\(slot.dir)/Debug-iphoneos/.XCInstall"))?.contains { $0.hasSuffix(".app") } ?? false
         if !installed || slot.builtAt < main.builtAt || !exists("\(slot.dir)/SimlessRuntime.dylib") {
             Slots.terminateAll(slot)
+            // The build's mode: its hosts get the runtime's render server, which hides them, without the kit.
+            try slot.recordBuild(withKit: main.kitInBuild)
             try Slots.prepare(slot, ws: ws, settings: settings, embedded: ws.config.embeddedBundles ?? true)
             do {
                 try Slots.install(slot, ws: ws)
@@ -34,14 +36,71 @@ enum RuntimeHost {
     }
 
     /// A newer simless brings a newer runtime; slots pick it up without a reinstall.
+    /// A render host built without the kit keeps its own: see `keepsInjectedRuntime`.
     static func refreshRuntime(_ slot: SlotRecord, team: String) throws {
+        if keepsInjectedRuntime(slot) { return }
         let runtime = Native.isNative(slot) ? try RuntimeBuild.nativeDylib() : try RuntimeBuild.dylib(team: team)
         let copy = "\(slot.dir)/SimlessRuntime.dylib"
-        if mtime(copy) < mtime(runtime) || (try? FileManager.default.attributesOfItem(atPath: copy)[.size] as? Int) != (try? FileManager.default.attributesOfItem(atPath: runtime)[.size] as? Int) {
-            try? FileManager.default.removeItem(atPath: copy)
-            try FileManager.default.copyItem(atPath: runtime, toPath: copy)
+        if mtime(copy) < mtime(runtime) || (try? FileManager.default.attributesOfItem(atPath: copy)[.size] as? Int) != (try? FileManager.default.attributesOfItem(atPath: runtime)[.size] as? Int)
+            || !exists(module(slot)) {
+            try installRuntime(slot, dylib: runtime)
         }
     }
+
+    /// Copies `dylib`, a runtime of the current build, into the slot, with that
+    /// build's module (`moduleDir`), and records the build (`injectedBuild`).
+    static func installRuntime(_ slot: SlotRecord, dylib: String) throws {
+        let fm = FileManager.default
+        let copy = "\(slot.dir)/SimlessRuntime.dylib"
+        try? fm.removeItem(atPath: copy)
+        try fm.copyItem(atPath: dylib, toPath: copy)
+        let build = try RuntimeBuild.moduleDir()
+        try installModule(slot, build: build)
+        try build.write(toFile: injectedRecord(slot), atomically: true, encoding: .utf8)
+    }
+
+    /// Copies the module of the runtime build in folder `build` into the slot.
+    static func installModule(_ slot: SlotRecord, build: String) throws {
+        let fm = FileManager.default
+        try mkdirp(moduleDir(slot))
+        // A rename replaces the module in one step: a compile reading it meanwhile reads the old one or the new one.
+        let tmp = "\(moduleDir(slot))/.\(UUID().uuidString).swiftmodule"
+        try fm.copyItem(atPath: "\(build)/SimlessRuntime.swiftmodule", toPath: tmp)
+        guard rename(tmp, module(slot)) == 0 else {
+            try? fm.removeItem(atPath: tmp)
+            throw SimlessError("could not place SimlessRuntime.swiftmodule in \(slot.slotID): \(String(cString: strerror(errno)))")
+        }
+    }
+
+    /// Whether a launch keeps the slot's runtime as it is. Without the kit, the
+    /// previews dylib and the patches a render host loads were compiled against
+    /// the module of the runtime it injects, and another runtime can lay out
+    /// SimlessRegistry differently. So only `up` gives such a slot a new runtime,
+    /// and `reload` runs `up` when the runtime changed (`fullBuildReason`).
+    static func keepsInjectedRuntime(_ slot: SlotRecord) -> Bool {
+        slot.kind == nil && !slot.kitInBuild && exists("\(slot.dir)/SimlessRuntime.dylib") && exists(module(slot))
+    }
+
+    /// The folder of the slot's copy of SimlessRuntime.swiftmodule, for `-I`. It
+    /// is copied with each copy of the runtime the slot injects, so a dylib
+    /// compiled against it binds to that runtime.
+    static func moduleDir(_ slot: SlotRecord) -> String { "\(slot.dir)/runtime-module" }
+    static func module(_ slot: SlotRecord) -> String { "\(moduleDir(slot))/SimlessRuntime.swiftmodule" }
+
+    /// The module folder a dylib for the slot's running host compiles against.
+    static func injectedModuleDir(_ slot: SlotRecord) throws -> String {
+        guard exists(module(slot)) else {
+            throw SimlessError("\(slot.slotID) has no SimlessRuntime.swiftmodule (installed by an older simless); run `simless up`")
+        }
+        return moduleDir(slot)
+    }
+
+    /// The runtime build folder the slot's runtime and module copies came from,
+    /// or nil for a slot from an older simless.
+    static func injectedBuild(_ slot: SlotRecord) -> String? {
+        try? String(contentsOfFile: injectedRecord(slot), encoding: .utf8)
+    }
+    static func injectedRecord(_ slot: SlotRecord) -> String { "\(slot.dir)/runtime-build.txt" }
 
     static func installedApp(_ slot: SlotRecord) throws -> String {
         if Native.isNative(slot) { return try Native.app(slot) }
@@ -64,6 +123,8 @@ enum RuntimeHost {
     /// id, and read access to the repository.
     static func baseEnvironment(_ slot: SlotRecord) -> [String: String] {
         var env: [String: String] = ["SIMLESS_HEADLESS": "1", "SIMLESS_SLOT_ID": slot.slotID]
+        // A build without the kit: SimlessRuntime does the kit's part (hides the host, serves renders).
+        env.merge(renderServer(kitInBuild: slot.kitInBuild)) { $1 }
         // The device the canvas stands for, as UIDevice.model reports it.
         if let ws = try? Workspace.load(at: slot.worktree) { env["SIMLESS_DEVICE_MODEL"] = ws.config.device == "ipad" ? "iPad" : "iPhone" }
         let runtime = "\(slot.dir)/SimlessRuntime.dylib"
@@ -83,6 +144,13 @@ enum RuntimeHost {
         }
         return env
     }
+
+    /// Set to "1" on the hosts of a build without SimlessKit: SimlessRuntime then
+    /// does what the kit does in the app. It hides the host, and serves renders on
+    /// `--simless-port`. Never set for a build with the kit, so one server listens.
+    static let renderServerKey = "SIMLESS_RENDER_SERVER"
+
+    static func renderServer(kitInBuild: Bool) -> [String: String] { kitInBuild ? [:] : [renderServerKey: "1"] }
 
     /// What a host may reach, as SimlessRuntime reads it (Runtime/Network.swift),
     /// or nil for the real network. Render hosts get none by default, test hosts

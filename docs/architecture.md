@@ -10,7 +10,7 @@ simless gives coding agents a fast, headless way to check SwiftUI screens and ru
               │                 │                      signed ad hoc, LSUIElement)
               │                 │  started directly (posix_spawn), home folder in the slot
               │                 ▼
-              ├──── TCP ───► render host = your app, hidden, running SimlessKit + SimlessRuntime
+              ├──── TCP ───► render host = your app, hidden, running SimlessRuntime (+ SimlessKit, if the app has it)
               │                 ▲
               └─ patch dylib ───┘ copied into the host's tmp, dlopen'd
 ```
@@ -66,7 +66,18 @@ A slot is installed through a zero-test `xcodebuild test-without-building -only-
 
 ## 3. The render host (SimlessKit)
 
-`SimlessKit.swift` is a single `#if DEBUG` file that `simless init` adds to the app. It does nothing unless the app is launched with `--simless-port`. When it is, it:
+The render server is `Templates/SimlessKit.swift`, and it runs in one of two places:
+
+- **In SimlessRuntime (the default, "kitless"):** the runtime build compiles the kit with its own sources, with `-D SIMLESS_RUNTIME -D DEBUG`, and emits `SimlessRuntime.swiftmodule`. The `#if SIMLESS_RUNTIME` parts are the differences: the server starts from the runtime's constructor, before `main`, so the window-ordering no-ops wait for AppKit to load (`Headless.install`). It has no `simlessFixtures` of its own, so the fixtures arrive only with the dylibs simless loads, and a render before the first one says "no fixtures loaded yet". simless sets `SIMLESS_RENDER_SERVER=1` on every host of such a build (render, unit test and standby hosts), and the runtime then does the kit's part: it hides the host, and serves renders when the host has `--simless-port`.
+- **In the app (kit mode):** an app that an older `simless init` set up (or `simless init --kit`) carries `<kitDir>/SimlessKit.swift` and calls `SimlessHost.startIfRequested()` from its `App.init`. simless leaves `SIMLESS_RENDER_SERVER` unset, so one server listens on the port. As a second guard, the app's kit sets `SIMLESS_KIT_SERVER=1` in `App.init`, and the runtime's copy, which starts on a later turn of the main queue, stays off when it finds it.
+
+`simless up` checks for the kit file as the build starts (at `<kitDir>/SimlessKit.swift`, or any source file with the kit's first comment or an `enum SimlessHost`, with a note that kitDir points elsewhere) and records the answer in the render slot's record (`builtWithKit`, and a `kitless-build` file in the slot, which survives an older simless rewriting the shared state). Every later launch, and every dylib compiled for the host, follows the record, not the file on disk. With the kit, the dylibs use the app's `SimlessRegistry` through `@testable import <App>`. Without it, each source of a dylib also starts with `import SimlessRuntime` (on the first line, so error lines keep their offset), and compiles against the slot's copy of the runtime's module, for iOS 17.0 or later, the runtime's own target. A slot gets that copy with each copy of the runtime it injects, and records the runtime build (`runtime-build.txt`). A launch of a kitless render host keeps the runtime it has, since its dylibs were compiled against that runtime's module, and `simless reload` runs `up` when the runtime changed, or the kit was added or deleted, since the build. The runtime cache key includes `swiftc --version`, because a binary module loads only in the compiler that wrote it. `xcodebuild -version` and `swiftc --version` are read once per Xcode and kept in the runtime cache.
+
+Without the kit, the fixtures are the App's root view and the `#Preview` blocks, plus `<kitDir>/SimlessFixtures.swift` when the app has one. That file is under `#if SIMLESS`: the app's own builds skip it, and the builds simless runs (which define `SIMLESS`) leave it out by name (`EXCLUDED_SOURCE_FILE_NAMES`), so only the dylibs compile it. The previews dylib carries every fixture, so `simless up` builds it even with no preview or with `"previews": false`, while the host starts, and fails when it doesn't build or load. With no fixtures file and `"previews": false`, `up` stops before it writes anything.
+
+`simless calibrate` still needs the kit in the app: SimlessRuntime isn't loaded in the iOS Simulator.
+
+The kit, wherever it runs, does nothing unless the app is launched with `--simless-port` or `SIMLESS_HEADLESS=1`. When it is, it:
 
 - **Hides the app** whenever simless launched it, including the install and unit-test runs, which carry `SIMLESS_HEADLESS=1` in their `.xctestrun`:
   - during `App.init`, before any window exists, it makes AppKit's window-ordering calls no-ops.
@@ -74,7 +85,7 @@ A slot is installed through a zero-test `xcodebuild test-without-building -only-
 
   Slots are also `LSUIElement` and `LSBackgroundOnly`. Measured result: no window, Dock icon or focus change, sampled every 10 ms.
 - **Turns on accessibility automation** in-process (`_AXSSetAutomationEnabled`, the approach KIF uses), so SwiftUI vends its accessibility tree.
-- **Calls `simlessFixtures(_:)`**, which the app owns, to register screens.
+- **Calls `simlessFixtures(_:)`**, which the app owns, to register screens (in the app's kit only, see above).
 - **Opens the sandbox a little,** in every run simless starts. It consumes the read-only sandbox extensions simless issued for the repository (`sandbox_extension_issue_file` / `_consume`, the mechanism behind file panels), so tests and fixtures can read repository files. It also points `containerURL(forSecurityApplicationGroupIdentifier:)` at a private folder per group inside the slot's container, because the slot can't hold app-group entitlements.
 - **Serves newline-delimited JSON on `127.0.0.1:<port>`**: `stats`, `render`, `load`, `stop`.
 - **Exits after 30 idle minutes.**
@@ -89,7 +100,7 @@ SimlessRuntime, which every host loads before the app's own code, also takes the
 - `displayScale` is pinned to 2, because the hidden window lands on an arbitrary display.
 - it returns the accessibility elements (role, label, value, identifier, frame), plus a PNG if requested.
 
-`simless act` mounts a fixture the same way, then sends the kit `ui.*` requests (snapshot, tap, type, swipe, idle). The kit hands each to SimlessRuntime (`simless_runtime_ui`), whose UI test automation then works on the render window only, plus menus and alerts above it. Idle waits poll every 16 ms (`SIMLESS_IDLE_TICK_MS`, 4 to 50, read once by the runtime and passed to hosts through the base environment). The render window has no scene, but a text field in it still becomes first responder and takes typed text. A final `tree` request reads the canvas as it is, without mounting it again.
+`simless act` mounts a fixture the same way, then sends the render server `ui.*` requests (snapshot, tap, type, swipe, idle). The kit hands each to SimlessRuntime (`simless_runtime_ui`), whose UI test automation then works on the render window only, plus menus and alerts above it. Idle waits poll every 16 ms (`SIMLESS_IDLE_TICK_MS`, 4 to 50, read once by the runtime and passed to hosts through the base environment). The render window has no scene, but a text field in it still becomes first responder and takes typed text. A final `tree` request reads the canvas as it is, without mounting it again.
 
 Renders take ~20–60 ms. The CLI turns the tree into compact text and runs deterministic checks:
 - controls without labels,
@@ -155,7 +166,7 @@ Tests are spread over several hosts (`--jobs`) by their last durations. Each hos
 
 ## 4. Hot reload
 
-`simless reload` compiles **only the edited files plus the fixtures file** into a patch dylib with its own module name:
+`simless reload` compiles **only the edited files plus the fixtures file** (when there is one) into a patch dylib with its own module name:
 
 ```
 @testable import App          // prepended to each edited file

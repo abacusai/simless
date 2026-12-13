@@ -9,13 +9,15 @@
 // DEBUG-only and inert unless the app is launched with `--simless-port <n>`
 // (which only `simless` does). Then it hides the app (no window, no Dock icon),
 // serves render requests over 127.0.0.1, and hot-loads patch dylibs that `simless`
-// compiles from edited view files.
+// compiles from edited view files. An app needs no copy of this file: SimlessRuntime,
+// which simless injects into every host, is built with it (`SIMLESS_RUNTIME`).
 #if DEBUG && os(iOS)
 import SwiftUI
 import UIKit
 import Network
 
-/// Fixtures are registered by `simlessFixtures(_:)` in SimlessFixtures.swift.
+/// Fixtures are registered by `simlessFixtures(_:)` in SimlessFixtures.swift,
+/// and by the ones simless generates from `#Preview` blocks and the App.
 @MainActor
 public final class SimlessRegistry {
     public private(set) var names: [String] = []
@@ -88,14 +90,24 @@ enum SimlessHost {
             consumeSandboxExtensions(args)
             redirectAppGroups()
             loadTestBundles()
+            #if SIMLESS_RUNTIME
+            // From SimlessRuntime's constructor, before main: AppKit may not be loaded
+            // yet. Window ordering is suppressed as it loads, the app hidden once the main queue turns.
+            Headless.install()
+            #else
             // No window may reach the screen: suppress ordering before the first
             // window exists, hide, and hide again whenever one appears.
             suppressWindowOrdering()
             goHeadless()
+            #endif
             NotificationCenter.default.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil,
                                                    queue: .main) { _ in MainActor.assumeIsolated { goHeadless() } }
         }
         guard let port else { return }
+        #if !SIMLESS_RUNTIME
+        // This kit serves renders: SimlessRuntime's copy stays off, so one server listens.
+        setenv("SIMLESS_KIT_SERVER", "1", 1)
+        #endif
         if let j = args.firstIndex(of: "--simless-idle"), j + 1 < args.count, let s = TimeInterval(args[j + 1]) {
             idleLimit = s
         }
@@ -104,13 +116,20 @@ enum SimlessHost {
     }
 
     private static func start(port: UInt16) {
+        #if SIMLESS_RUNTIME
+        // The app has a kit of its own, which serves renders (it ran in App.init, before this turn of the main queue).
+        if getenv("SIMLESS_KIT_SERVER") != nil { return runtimeLog("the app's SimlessKit serves renders; the runtime's server stays off") }
+        #endif
         goHeadless()
         removeStalePatches()
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
             MainActor.assumeIsolated { if Date().timeIntervalSince(lastRequest) > idleLimit { exit(0) } }
         }
         enableAccessibilityAutomation()
+        #if !SIMLESS_RUNTIME
         simlessFixtures(registry)
+        #endif
+        // In SimlessRuntime the fixtures arrive only with the dylibs simless loads (`load`).
         loadBundledPatch()
         _ = renderWindow()
         do {
@@ -122,6 +141,9 @@ enum SimlessHost {
             l.newConnectionHandler = { conn in MainActor.assumeIsolated { Client(conn).start() } }
             l.start(queue: .main)
             listener = l
+            #if SIMLESS_RUNTIME
+            runtimeLog("render server on 127.0.0.1:\(port)")
+            #endif
         } catch {
             exit(75)   // port unavailable: let `simless` notice and retry elsewhere
         }
@@ -403,6 +425,13 @@ enum SimlessHost {
     private enum MountResult { case success(Mounted), failure(Response) }
 
     private static func mount(_ req: Request) -> MountResult {
+        #if SIMLESS_RUNTIME
+        // The fixtures arrive with the first dylib simless loads: until then the
+        // empty registry says nothing about which fixtures exist.
+        guard patchGeneration > 0 else {
+            return .failure(Response(ok: false, error: "no fixtures loaded yet: simless loads them into the host after `simless up` builds them; run `simless up` if this stays"))
+        }
+        #endif
         guard let name = req.fixture, let view = registry.make(name) else {
             return .failure(Response(ok: false, error: "unknown fixture '\(req.fixture ?? "")'", fixtures: registry.names))
         }

@@ -99,6 +99,45 @@ struct Workspace {
     static let iosDestination = "generic/platform=iOS"
     var native: Bool { Native.enabled(self) }
     var destination: String { native ? Self.iosDestination : Self.dfiDestination }
+    /// The app's SimlessKit, if it carries one, as a path from the root: at
+    /// `kitFile`, or else a source file that is a kit (`isKitSource`), wherever
+    /// it is. Such an app serves renders itself, and the dylibs simless compiles
+    /// use its SimlessRegistry. Without it, SimlessRuntime serves renders, and
+    /// the dylibs `import SimlessRuntime`. Reads every source when the kit isn't
+    /// at `kitFile`: only `up`, `init` and `calibrate` ask, and `up` records the
+    /// answer (`SlotRecord.kitInBuild`, `SlotRecord.kitPath`).
+    func findKit() -> String? {
+        if exists("\(root)/\(config.kitFile)") { return config.kitFile }
+        let found = swiftSources().first { $0.hasPrefix(root + "/") && Self.isKitSource($0) }
+        return found.map { String($0.dropFirst(root.count + 1)) }
+    }
+
+    /// Whether the file at `path` is a SimlessKit: its first comment has the
+    /// kit's line, or it declares `enum SimlessHost`.
+    static func isKitSource(_ path: String) -> Bool {
+        guard path.hasSuffix(".swift"), let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+        return isSimlessKit(text) || text.range(of: #"(?m)^\s*(?:@MainActor\s+)?(?:public\s+)?enum\s+SimlessHost\b"#, options: .regularExpression) != nil
+    }
+
+    /// Stops `up` when the app can have no fixture: no kit, no fixtures file, and
+    /// `"previews": false`. Without the kit, the fixtures are the fixtures file's,
+    /// when there is one, and the `#Preview` blocks and the App's root view.
+    func checkFixtureSources(kitInApp: Bool) throws {
+        guard !kitInApp, !exists("\(root)/\(config.fixturesFile)"), config.previews == false else { return }
+        throw SimlessError("no fixtures: the app has no \(config.fixturesFile), and \(Self.configName) sets \"previews\": false. Add \(config.fixturesFile) (under `#if SIMLESS`), or remove \"previews\": false to use the #Preview blocks and the App")
+    }
+
+    /// What `up` and `render` say when the host has no fixture.
+    func noFixturesHint(kitInBuild: Bool) -> String {
+        kitInBuild ? "register some in \(config.fixturesFile)" : "add #Preview blocks, or register some in \(config.fixturesFile)"
+    }
+
+    /// Without the kit, the app defines no SimlessRegistry and only the dylibs
+    /// simless compiles use the fixtures file. Its `#if SIMLESS` holds in the
+    /// builds simless runs, so they leave out every source file of its name.
+    static func fixturesExclusion(kitInApp: Bool, fixturesFile: String) -> [String] {
+        kitInApp ? [] : ["EXCLUDED_SOURCE_FILE_NAMES=$(inherited) \((fixturesFile as NSString).lastPathComponent)"]
+    }
 
     static func findRoot(from start: String = FileManager.default.currentDirectoryPath) -> String? {
         var url = URL(fileURLWithPath: start)
@@ -297,8 +336,9 @@ struct Workspace {
 
     /// Full build of the app + unit-test bundle, unsigned (slots are signed by
     /// simless: ad hoc in the native mode, with the team wildcard profile in dfi).
-    func build() throws {
+    func build(kitInApp: Bool) throws {
         let project = try buildProject()
+        let exclusion = Self.fixturesExclusion(kitInApp: kitInApp, fixturesFile: config.fixturesFile)
         try mkdirp(work)
         // Lets garbage collection find build caches whose worktree is gone.
         try root.write(toFile: "\(work)/worktree.txt", atomically: true, encoding: .utf8)
@@ -312,7 +352,7 @@ struct Workspace {
                     let timing = ProcessInfo.processInfo.environment["SIMLESS_BUILD_TIMING"] == "1" ? ["-showBuildTimingSummary"] : []
                     return try Shell.run(["xcodebuild", action,
                                  "-project", project, "-scheme", config.scheme, "-configuration", "Debug",
-                                 "-destination", destination, "-derivedDataPath", derivedData] + timing + settings,
+                                 "-destination", destination, "-derivedDataPath", derivedData] + timing + settings + exclusion,
                                 cwd: root, logPath: buildLog)
                 }
             }

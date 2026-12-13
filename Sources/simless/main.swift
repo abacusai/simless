@@ -6,7 +6,9 @@ import Foundation
 let usage = """
 simless: fast, headless, simulator-free SwiftUI checks for AI agents.
 
-  simless init [--no-hook] [--template <dir>]         set up this repo (.simless.json, SimlessKit, fixtures, App.init hook)
+  simless init [--template <dir>]  set up this repo: writes .simless.json, nothing in the app (SimlessRuntime serves renders)
+        --kit [--no-hook]: also SimlessKit, a fixtures file and the App.init hook (simless calibrate needs them)
+        --remove-kit: take out the SimlessKit and App hook an older init added
   simless up [--no-tests] [--strict]   build for iOS, install this worktree's slot (unsigned), start its host;
         also prepares local packages' tests and the test hosts (--no-tests skips that)
         --strict: exit 1 when a #Preview or the App is left out or the previews don't load
@@ -147,16 +149,6 @@ func cmdInit(_ args: Args) throws {
         try enc.encode(config).write(to: URL(fileURLWithPath: configPath))
     }
 
-    try mkdirp("\(root)/\(kitDir)")
-    let kit = "\(root)/\(config.kitFile)"
-    try? fm.removeItem(atPath: kit)
-    try fm.copyItem(atPath: "\(Paths.toolRoot)/Templates/SimlessKit.swift", toPath: kit)
-    let fixtures = "\(root)/\(config.fixturesFile)"
-    let newFixtures = !fm.fileExists(atPath: fixtures)
-    if newFixtures {
-        try fm.copyItem(atPath: "\(Paths.toolRoot)/Templates/SimlessFixtures.swift", toPath: fixtures)
-    }
-
     // The generated build-variant project and test plans stay out of git
     // without touching .gitignore.
     if let exclude = try? Shell.check(["git", "-C", root, "rev-parse", "--git-path", "info/exclude"])
@@ -171,10 +163,61 @@ func cmdInit(_ args: Args) throws {
         }
     }
 
-    let synced = isSynchronized(config.kitDir)
-    let hook = args.flags.contains("--no-hook") ? nil : try insertHook(in: "\(root)/\(sourceDir)")
+    // The kit where the config says, or wherever it is in the sources.
+    let kitFile = Workspace(root: root, config: config).findKit()
+    if let kitFile, kitFile != config.kitFile {
+        print("note: SimlessKit is at \(kitFile), but kitDir in \(Workspace.configName) points at \(config.kitDir); set kitDir to its folder")
+    }
+    let kit = "\(root)/\(kitFile ?? config.kitFile)"
+    let fixtures = "\(root)/\(config.fixturesFile)"
     let configLine = existing != nil ? "kept \(Workspace.configName) (--force rewrites it)"
         : "wrote \(Workspace.configName): project \(project), scheme \(scheme), app \(appTarget), tests \(testTarget.isEmpty ? "none" : testTarget)\(packages.isEmpty ? "" : ", packages " + packages.joined(separator: ", "))"
+    let kitless = """
+          1. Run `simless up`. The fixtures are the App's root view and the #Preview blocks\(exists(fixtures) ? ", and those in \(config.fixturesFile)" : ""); the app needs no simless file.
+          2. Screens in a set state (optional): register them in \(config.fixturesFile), a file under `#if SIMLESS` with `func simlessFixtures(_ r: SimlessRegistry)` (see the README).
+          3. Agents: `simless skill install` (once per machine) teaches Claude Code the workflow.
+        """
+    switch try initKitAction(kitInApp: exists(kit), kit: args.flags.contains("--kit"), removeKit: args.flags.contains("--remove-kit")) {
+    case .configOnly:
+        print(configLine)
+        if let text = try? String(contentsOfFile: fixtures, encoding: .utf8), (try? guardFixtures(text)) != nil {
+            print("note: \(config.fixturesFile) isn't under #if SIMLESS, so the app's own builds compile it and fail (SimlessRegistry is only in SimlessRuntime); `simless init --remove-kit` puts it there")
+        }
+        print("\nNext:\n\(kitless)")
+        return
+    case .remove:
+        let (removed, blocked) = try removeKit(root: root, config: config, kitFile: kitFile,
+                                               listedInTarget: !isSynchronized(((kitFile ?? config.kitFile) as NSString).deletingLastPathComponent))
+        guard blocked.isEmpty else {
+            print(configLine)
+            fflush(stdout)
+            throw SimlessError("""
+                changed no app file: removing the kit would break the app's build. \
+                Fix each line below, then run `simless init --remove-kit` again.
+                \(blocked.map { "  " + $0 }.joined(separator: "\n"))
+                """)
+        }
+        print(configLine)
+        if removed.isEmpty { print("no SimlessKit to remove") }
+        for line in removed { print(line) }
+        print("note: `simless calibrate` needs the kit; `simless init --kit` adds it back")
+        print("\nNext:\n\(kitless)")
+        return
+    case .write:
+        break
+    }
+
+    try mkdirp((kit as NSString).deletingLastPathComponent)
+    let hadKit = exists(kit)
+    try? fm.removeItem(atPath: kit)
+    try fm.copyItem(atPath: "\(Paths.toolRoot)/Templates/SimlessKit.swift", toPath: kit)
+    let newFixtures = !fm.fileExists(atPath: fixtures)
+    if newFixtures {
+        try fm.copyItem(atPath: "\(Paths.toolRoot)/Templates/SimlessFixtures.swift", toPath: fixtures)
+    }
+
+    let synced = isSynchronized(config.kitDir)
+    let hook = args.flags.contains("--no-hook") ? nil : try insertHook(in: "\(root)/\(sourceDir)")
     print("""
         \(configLine)
         wrote \(config.kitFile)\(newFixtures ? " and \(config.fixturesFile)" : "")
@@ -191,6 +234,9 @@ func cmdInit(_ args: Args) throws {
           3. Register screens in \((config.fixturesFile as NSString).lastPathComponent), then run `simless up`.
           4. Agents: `simless skill install` (once per machine) teaches Claude Code the workflow.
         """)
+    if hadKit, !args.flags.contains("--kit") {
+        print("note: the app needs no SimlessKit any more, SimlessRuntime serves renders without it; `simless init --remove-kit` removes it and its App hook")
+    }
 }
 
 /// The .xcodeproj at the repository root, or in a subdirectory (e.g. ios/).
@@ -413,6 +459,15 @@ func cmdStart(_ args: Args) throws {
 
 func cmdUp(_ args: Args) throws {
     let ws = try Workspace.load()
+    // Who serves renders in this build, as of its start (recorded once it succeeds).
+    let kit = ws.findKit()
+    let kitInApp = kit != nil
+    if let kit, kit != ws.config.kitFile {
+        Log.info("note: SimlessKit is at \(kit), but kitDir in \(Workspace.configName) points at \(ws.config.kitDir): simless treats the app as carrying the kit; set kitDir to its folder")
+    }
+    // Before anything is written: a refused `up` keeps the snapshot of the
+    // build the host runs, so the next `reload` still sees every edit.
+    try ws.checkFixtureSources(kitInApp: kitInApp)
     Cleanup.capCompileCache(ws)
     let t = now()
     let buildStart = Date().timeIntervalSinceReferenceDate
@@ -433,7 +488,7 @@ func cmdUp(_ args: Args) throws {
     let packageBuild = DispatchGroup()
     defer { packageBuild.wait() }
     DispatchQueue.global().async(group: packageBuild) { RuntimeBuild.prebuild() }
-    do { try ws.build() } catch {
+    do { try ws.build(kitInApp: kitInApp) } catch {
         // The host still runs the last build that worked: the next `simless
         // reload` compares with its sources and knows its previews.
         ws.restoreSnapshot(previousSnapshot)
@@ -464,6 +519,7 @@ func cmdUp(_ args: Args) throws {
     // The fresh build contains every edit; earlier patches must not be re-applied.
     slot.builtAt = buildStart
     slot.build = sourcesID
+    try slot.recordBuild(withKit: kitInApp, kitPath: kit)
     slot.sources = sourcesID
     slot.patch = 0
     slot.lastPatch = nil
@@ -483,7 +539,8 @@ func cmdUp(_ args: Args) throws {
     let previewsBuilt = DispatchGroup()
     var previewsError: Error?
     var notLoaded: String?
-    if ws.config.previews != false {
+    // Without the kit, every fixture is in this dylib.
+    if ws.config.previews != false || !kitInApp {
         DispatchQueue.global().async(group: previewsBuilt) {
             do { try Previews.build(ws: ws, slot: slot, settings: settings) } catch { previewsError = error }
         }
@@ -500,15 +557,20 @@ func cmdUp(_ args: Args) throws {
     }
     let live = try Slots.launch(slot, idleMinutes: ws.idleMinutes)
     previewsBuilt.wait()
+    // Without the kit, the host's fixtures are all in the previews dylib.
+    if !kitInApp, let previewsError { throw SimlessError("the fixtures weren't built: \(previewsError)") }
     if let previewsError { Log.info("note: fixtures from #Preview blocks weren't built: \(previewsError)") }
     else { notLoaded = Previews.load(live) }
     let stats = live.stats() ?? [:]
+    if !kitInApp, stats["patch"] as? Int ?? 0 == 0 {
+        throw SimlessError("the host started, but its fixtures weren't loaded into it: \(notLoaded ?? "the host answered no load"); log: \(live.dir)/host.log")
+    }
     let fixtures = stats["fixtures"] as? [String] ?? []
-    if let kit = stats["kit"] as? Int ?? (stats.isEmpty ? nil : 1), kit < requiredKit {
+    if live.kitInBuild, let kit = stats["kit"] as? Int ?? (stats.isEmpty ? nil : 1), kit < requiredKit {
         Log.info("note: \(ws.config.kitFile) is from an older simless; run `simless init` to update it (keeps .simless.json and your fixtures). Until then, features that need the newer kit are off (see the changelog).")
     }
     print("ready in \(secs(t)): \(live.slotID) on :\(live.port), \(stats["footprintMB"] ?? "?") MB")
-    print("fixtures (\(fixtures.count)): \(fixtures.isEmpty ? "none; register some in \(ws.config.fixturesFile)" : fixtures.joined(separator: ", "))")
+    print("fixtures (\(fixtures.count)): \(fixtures.isEmpty ? "none; \(ws.noFixturesHint(kitInBuild: live.kitInBuild))" : fixtures.joined(separator: ", "))")
     if let previews = Previews.summary(ws) { print(previews) }
     if let m = Previews.manifest(ws), let note = Previews.clashNote(m) { print(note) }
     print("live reload: \(Agent.liveStatus(probeSlot: live).map { "off (\($0)); reloads use warm mode" } ?? "on")\(Native.isNative(live) ? " (native: unsigned, no agent needed)" : "")")
@@ -562,7 +624,10 @@ func render(slot start: SlotRecord, target: String, args: Args, ws: Workspace) t
         throw SimlessError("--settle needs a newer \(ws.config.kitFile); run `simless init`, then `simless up`")
     }
     let fixtures = target == "all" ? (stats["fixtures"] as? [String] ?? []) : [target]
-    if fixtures.isEmpty { throw SimlessError("no fixtures registered in \(ws.config.fixturesFile)") }
+    if fixtures.isEmpty {
+        if !slot.kitInBuild, stats["patch"] as? Int ?? 0 == 0 { throw SimlessError("no fixtures loaded into the host yet; run `simless up`") }
+        throw SimlessError("no fixtures; \(ws.noFixturesHint(kitInBuild: slot.kitInBuild))")
+    }
     // The host runs the last build or patch that worked: after a failed one, the
     // sources on disk are newer than what renders.
     if !args.flags.contains("--json"), let shown = slot.sources ?? slot.build, shown != ws.currentSourcesID() {
@@ -642,6 +707,24 @@ func render(slot start: SlotRecord, target: String, args: Args, ws: Workspace) t
     }
 }
 
+/// Why `reload` must build the app again instead of patching it, if it must:
+/// the kit was edited, or added or deleted since the build the host runs. A
+/// patch binds to the registry of the installed build, so it can't cross a
+/// change of who serves renders. Without the kit, the registry is
+/// SimlessRuntime's, so a patch can't cross a change of the runtime either:
+/// `currentRuntime` is the current runtime build's folder.
+func fullBuildReason(ws: Workspace, slot: SlotRecord, files: [String],
+                     currentRuntime: () -> String = RuntimeBuild.currentDir) -> String? {
+    // Without walking the sources: the build's kit, the configured path, or an edited file that is a kit.
+    let kits = Set([ws.config.kitFile] + (slot.kitPath.map { [$0] } ?? [])).map { "\(ws.root)/\($0)" }
+    let kitInApp = kits.contains(where: exists) || files.contains { !kits.contains($0) && Workspace.isKitSource($0) }
+    if kitInApp != slot.kitInBuild { return kitInApp ? "SimlessKit added" : "SimlessKit deleted" }
+    if files.contains(where: kits.contains) { return "SimlessKit changed" }
+    if !slot.kitInBuild, !(Previews.manifest(ws)?.dylib.map(exists) ?? false) { return "the fixtures weren't built" }
+    if !slot.kitInBuild, RuntimeHost.injectedBuild(slot) != currentRuntime() { return "SimlessRuntime changed" }
+    return nil
+}
+
 func cmdReload(_ args: Args) throws {
     let ws = try Workspace.load()
     if args.flags.contains("--dry-run") { return try reloadDryRun(ws, args) }
@@ -653,11 +736,14 @@ func cmdReload(_ args: Args) throws {
     let files = args.positional.isEmpty
         ? ws.changedSources()
         : args.positional.map { $0.hasPrefix("/") ? $0 : "\(FileManager.default.currentDirectoryPath)/\($0)" }
-    let kit = "\(ws.root)/\(ws.config.kitFile)"
     // A patch carries Swift code only: an added image set, a string catalog
     // or a plist edit reaches the host through a full build.
     let resources = args.positional.isEmpty ? BuildState.changedResources(ws) : []
-    if !resources.isEmpty {
+    if let fullBuild = fullBuildReason(ws: ws, slot: slot, files: files) {
+        Log.step("\(fullBuild); full rebuild")
+        try cmdUp(args)
+        slot = try currentSlot(ws)
+    } else if !resources.isEmpty {
         let shown = resources.prefix(3).map { $0.hasPrefix(ws.root + "/") ? String($0.dropFirst(ws.root.count + 1)) : $0 }
         Log.step("\(resources.count) resource file(s) changed since the last build (\(shown.joined(separator: ", "))\(resources.count > 3 ? ", ..." : "")): a patch can't carry them; full rebuild")
         try cmdUp(args)
@@ -676,10 +762,6 @@ func cmdReload(_ args: Args) throws {
         print("edits since the last `simless up` were undone; the host shows that build again")
     } else if files.isEmpty {
         print("nothing edited since the last `simless up`")
-    } else if files.contains(kit) {
-        Log.step("SimlessKit changed; full rebuild")
-        try cmdUp(args)
-        slot = try currentSlot(ws)
     } else {
         // `--render X` only needs the views between X and the edit.
         let target = args.values["--render"]
@@ -716,13 +798,16 @@ func reloadDryRun(_ ws: Workspace, _ args: Args) throws {
     let files = args.positional.isEmpty
         ? ws.changedSources()
         : args.positional.map { $0.hasPrefix("/") ? $0 : "\(FileManager.default.currentDirectoryPath)/\($0)" }
+    let slot = try? currentSlot(ws)
+    if let slot, let reason = fullBuildReason(ws: ws, slot: slot, files: files) { print("would rebuild: \(reason)"); return }
     if files.isEmpty { print("nothing edited since the last `simless up`"); return }
     let fixtures = args.values["--render"].flatMap { $0 == "all" ? nil : [$0] }
-    let slot = try? currentSlot(ws)
     let t = now()
     let s = try slot.map { try Patch.scope(ws: ws, slot: $0, files: files, fixtures: fixtures) }
         ?? PatchScope.files(ws: ws, edited: files, fixtures: fixtures)
-    print("would patch \(s.all.count) file(s) (scoped in \(secs(t))): " + s.all.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "))
+    // An app without the kit may have no fixtures file, which the patch leaves out.
+    let patched = s.all.filter { $0 != "\(ws.root)/\(ws.config.fixturesFile)" || exists($0) }
+    print("would patch \(patched.count) file(s) (scoped in \(secs(t))): " + patched.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "))
     print("  covers: \(s.covered.isEmpty ? "none" : s.covered.joined(separator: ", "))")
     if !s.stale.isEmpty { print("  stale until the next full build: \(s.stale.joined(separator: ", "))") }
 }
@@ -768,7 +853,7 @@ func cmdDoctor(_ args: Args) throws {
     uname(&arm)
     let machine = withUnsafeBytes(of: &arm.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     let developerDir = (try? Shell.check(["/usr/bin/xcode-select", "-p"]).trimmingCharacters(in: .whitespacesAndNewlines)) ?? ""
-    let xcodeLines = (try? Shell.run(["xcodebuild", "-version"]).out.split(separator: "\n").map(String.init)) ?? []
+    let xcodeLines = RuntimeBuild.toolVersions.xcode.split(separator: "\n").map(String.init)
     let xcode = xcodeLines.first?.replacingOccurrences(of: "Xcode ", with: "")
     let xcodeBuild = xcodeLines.dropFirst().first?.replacingOccurrences(of: "Build version ", with: "")
     let sdk = (try? Shell.check(["xcrun", "--sdk", "iphoneos", "--show-sdk-version"]))?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -941,6 +1026,7 @@ do {
     case "clean": try Cleanup.clean(all: args.flags.contains("--all"))
     case "calibrate":
         let ws = try Workspace.load()
+        guard ws.findKit() != nil else { throw SimlessError(Calibrate.calibrateNeedsKit) }
         try Calibrate.run(ws: ws, slot: try currentSlot(ws),
                           options: .init(only: args.positional.first, imagesDir: args.values["--png"],
                                          dark: args.flags.contains("--dark"),
@@ -951,7 +1037,7 @@ do {
     case "skill": try cmdSkill(args)
     case "help", "-h", "--help": print(usage)
     case "version", "--version":
-        let xcode = (try? Shell.run(["xcodebuild", "-version"]).out.split(separator: "\n").first.map(String.init)) ?? nil
+        let xcode = RuntimeBuild.toolVersions.xcode.split(separator: "\n").first.map(String.init)
         print("simless \(version) · \(xcode ?? "Xcode not found") · macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
     default: print(usage); exit(2)
     }
