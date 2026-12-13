@@ -74,6 +74,8 @@ enum RuntimeHost {
         // under Xcode. Without it swift-dependencies and IssueReporting (`isTesting`) use live
         // dependency values and tests share the real UserDefaults.
         if slot.kind != nil { env["XCTestBundlePath"] = "\(slot.dir)/Simless.xctest" }
+        // The runtime's idle poll tick, when the caller tunes it.
+        if let tick = ProcessInfo.processInfo.environment["SIMLESS_IDLE_TICK_MS"] { env["SIMLESS_IDLE_TICK_MS"] = tick }
         if Native.isNative(slot) { env.merge(Native.environment(slot)) { $1 } }
         if let ws = try? Workspace.load(at: slot.worktree), let network = networkPolicy(ws, testHost: slot.kind != nil) {
             env["SIMLESS_NETWORK"] = network

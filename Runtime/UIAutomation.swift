@@ -854,6 +854,13 @@ enum ScreenUpdates {
 /// XCUITest waits for the app to go idle before acting; so does simless:
 /// until no layer animation is running (or the timeout, for endless loops).
 enum Idle {
+    /// How long one idle check waits, in seconds. `SIMLESS_IDLE_TICK_MS` sets it (default 16, clamped to 4...50): a
+    /// shorter tick finds the screen at rest sooner, a longer one spends less CPU polling. Read once.
+    private static let tick: Double = {
+        let ms = ProcessInfo.processInfo.environment["SIMLESS_IDLE_TICK_MS"].flatMap(Double.init) ?? 16
+        return min(max(ms, 4), 50) / 1000
+    }()
+
     @discardableResult
     static func wait(timeout: Double) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -863,7 +870,7 @@ enum Idle {
         var quiet = 0
         lastBusy = ""
         while Date() < deadline || (gliding && Date() < glideDeadline) {
-            StrictClock.run(0.016)
+            StrictClock.run(tick)
             if animating() { quiet = 0 } else { quiet += 1 }
             if quiet >= 3 { return true }
         }

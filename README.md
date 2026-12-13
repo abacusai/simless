@@ -278,6 +278,8 @@ jobs:
 
 `simless test` exits non-zero on any failed, crashed or missing test, and its results files are plain JSON for a report step. A runner without a login session (a LaunchDaemon, SSH) works too, because hosts render without a window server.
 
+`simless act` and `simless test ui` wait for animations to finish by checking the screen every 16 ms. `SIMLESS_IDLE_TICK_MS=<ms>` changes that interval for the hosts a command starts (4 to 50, default 16).
+
 Set `SIMLESS_COVERAGE_DIR=<dir>` to have render hosts write their coverage profiles (`.profraw`, plus the host's `executable` path) into `<dir>/<slot>`, so a CI job can merge them with its simulator coverage.
 
 ### Using simless as a merge check
