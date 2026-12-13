@@ -32,7 +32,17 @@ enum PBX {
         return ids.matches(in: s, range: NSRange(location: 0, length: (s as NSString).length)).map { (s as NSString).substring(with: $0.range(at: 1)) }
     }
 
+    /// The last project file read: a run asks about each target of one file in turn.
+    private static let last = Locked<(pbx: String, objects: [String: Object])?>(nil)
+
     static func objects(_ pbx: String) -> [String: Object] {
+        if let hit = last.value, hit.pbx == pbx { return hit.objects }
+        let parsed = parse(pbx)
+        last.mutate { $0 = (pbx, parsed) }
+        return parsed
+    }
+
+    private static func parse(_ pbx: String) -> [String: Object] {
         let ns = pbx as NSString
         var out: [String: Object] = [:]
         for m in start.matches(in: pbx, range: NSRange(location: 0, length: ns.length)) {
