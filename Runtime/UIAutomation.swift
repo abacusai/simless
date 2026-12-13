@@ -832,6 +832,7 @@ enum Idle {
         // the next query sees, so a glide gets longer than other animations.
         let glideDeadline = deadline.addingTimeInterval(4)
         var quiet = 0
+        lastBusy = ""
         while Date() < deadline || (gliding && Date() < glideDeadline) {
             RunLoop.main.run(until: Date().addingTimeInterval(0.016))
             if animating() { quiet = 0 } else { quiet += 1 }
