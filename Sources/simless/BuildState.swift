@@ -45,9 +45,27 @@ enum BuildState {
         return out.sorted()
     }
 
-    /// The inputs as they are now.
+    /// The record's name for the settings a build was made with. Not a path: no file can have it.
+    static let settingsKey = "(the build's settings)"
+
+    /// The settings the caller gives every build, beyond the project's own: the xcconfig Xcode is told to apply to every
+    /// target (XCODE_XCCONFIG_FILE, by its content). nil when there are none.
+    /// A build is the files it was built from and these: the same files built with other flags are another build (an
+    /// app built without coverage instrumentation writes no coverage, whatever its sources say).
+    static func settings(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> Entry? {
+        var parts: [String] = []
+        if let file = environment["XCODE_XCCONFIG_FILE"], !file.isEmpty {
+            parts.append("xcconfig:" + (Workspace.digest(file) ?? "unreadable:\(file)"))
+        }
+        if parts.isEmpty { return nil }
+        return Entry(size: 0, mtime: 0, digest: parts.joined(separator: ";"), ctime: nil, inode: nil)
+    }
+
+    /// The inputs as they are now: every file the build can read, and the settings it is given.
     static func current(_ ws: Workspace, previous: [String: Entry] = [:]) -> [String: Entry] {
-        entries(inputs(ws), previous: previous)
+        var out = entries(inputs(ws), previous: previous)
+        if let settings = settings() { out[settingsKey] = settings }
+        return out
     }
 
     /// Each file's size, times and content digest. The digest decides whether a
@@ -91,5 +109,49 @@ enum BuildState {
     static func changed(_ ws: Workspace) -> [String] {
         guard let built = load(ws) else { return [noRecord] }
         return changed(from: built, to: current(ws, previous: built))
+    }
+
+    /// Changed files a hot-reload patch can't carry: everything but Swift
+    /// sources (asset catalogs, string catalogs, plists, a package manifest).
+    /// Only a full build puts them in the app, where `Bundle.module` and
+    /// `Bundle.main` look first. Empty when there's no record of the last build.
+    static func changedResources(_ ws: Workspace) -> [String] {
+        guard let built = load(ws) else { return [] }
+        // Only what the app's source folders and its packages hold reaches a build.
+        let dirs = (ws.config.sourceDirs + ws.packages).map { URL(fileURLWithPath: "\(ws.root)/\($0)").standardizedFileURL.path + "/" }
+        return resources(changed(from: built, to: current(ws, previous: built))).filter { f in f.hasPrefix("(") || dirs.contains { f.hasPrefix($0) } }
+    }
+
+    /// Kinds of file an app or package build bundles (outside an asset catalog,
+    /// which counts whole). A log or a text file a tool left in the project isn't
+    /// one, so it doesn't cost a full build.
+    static let resourceExtensions: Set<String> = [
+        "xcstrings", "strings", "stringsdict", "plist", "json", "storyboard", "xib", "intentdefinition",
+        "xcdatamodel", "xcdatamodeld", "xcmappingmodel", "mlmodel", "mlpackage", "rcproject", "reality", "usdz", "scn", "scnassets",
+        "ttf", "otf", "png", "jpg", "jpeg", "heic", "pdf", "svg", "gif", "webp", "mp3", "m4a", "wav", "caf", "mp4", "mov", "metal",
+    ]
+
+    /// The changes a hot-reload patch can't carry: resources the build bundles,
+    /// the package manifest (it can add or drop resources), and the build's
+    /// settings. Swift code and files no build reads aren't among them.
+    static func resources(_ changed: [String]) -> [String] {
+        changed.filter { f in
+            let name = (f as NSString).lastPathComponent
+            if name == "Package.swift" || f.hasPrefix("(") { return true }
+            if f.hasSuffix(".swift") { return false }
+            if f.contains(".xcassets/") || f.contains(".xcdatamodeld/") || f.contains(".lproj/") { return true }
+            return resourceExtensions.contains((name as NSString).pathExtension.lowercased())
+        }
+    }
+
+    /// Whether a package test run can skip the app's build: every changed file
+    /// is Swift code in a local package, which the package's test build
+    /// compiles from current sources. A changed resource can't be skipped: the
+    /// tests run in the app, and a package's `Bundle.module` finds the app's
+    /// copy of its resource bundle (from the last full build) before the one
+    /// next to the test bundle.
+    static func onlyPackageCode(_ changed: [String], packageDirs: [String]) -> Bool {
+        let dirs = packageDirs.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        return resources(changed).isEmpty && changed.allSatisfy { f in dirs.contains { f.hasPrefix($0) } }
     }
 }
