@@ -312,22 +312,38 @@ struct GlobalState: Codable {
         try enc.encode(self).write(to: URL(fileURLWithPath: Paths.statePath), options: .atomic)
     }
 
-    /// Returns this worktree's slot, assigning the lowest free slot number and port.
+    /// Returns this worktree's slot, assigning the lowest free slot number and an OS-picked port.
     /// A `kind` slot shares its render slot's number (app.simless1, app.simless1-test).
     static func slot(bundleBase: String, worktree: String, kind: String? = nil) throws -> SlotRecord {
         try withLock("state") {
             var s = load()
             if let r = s.slots.first(where: { $0.bundleBase == bundleBase && $0.worktree == worktree && $0.kind == kind }) { return r }
             let usedN = Set(s.slots.filter { $0.bundleBase == bundleBase && $0.kind == kind }.map(\.n))
-            let usedPorts = Set(s.slots.map(\.port))
             let sibling = s.slots.first { $0.bundleBase == bundleBase && $0.worktree == worktree && $0.kind == nil }?.n
             let n = sibling.flatMap { usedN.contains($0) ? nil : $0 } ?? (1...).first { !usedN.contains($0) }!
-            // Free in the records and on the machine: another program may hold one.
-            let port = (47800...65000).first { !usedPorts.contains($0) && portIsFree($0) } ?? (47800...).first { !usedPorts.contains($0) }!
+            let port = try freePort(avoiding: Set(s.slots.map(\.port)))
             var r = SlotRecord(bundleBase: bundleBase, n: n, worktree: worktree, port: port)
             r.kind = kind
             s.slots.append(r)
             try s.save()
+            return r
+        }
+    }
+
+    /// Whether a slot keeps its port: a stopped host's port may since have gone
+    /// to another program.
+    static func keepsPort(_ r: SlotRecord) -> Bool { portIsFree(r.port) || RuntimeHost.hasProcess(r) }
+
+    /// `record` with a new port if another program took its port while its host
+    /// was stopped. The new port is saved too.
+    static func withFreePort(_ record: SlotRecord) throws -> SlotRecord {
+        try withLock("state") {
+            var s = load()
+            guard let i = s.slots.firstIndex(where: { $0.slotID == record.slotID }), !keepsPort(s.slots[i]) else { return record }
+            s.slots[i].port = try freePort(avoiding: Set(s.slots.map(\.port)))
+            try s.save()
+            var r = record
+            r.port = s.slots[i].port
             return r
         }
     }
@@ -348,6 +364,36 @@ struct GlobalState: Codable {
             try s.save()
         }
     }
+}
+
+/// A port on 127.0.0.1 that the OS reports free, and not in `avoiding` (the
+/// ports of stopped hosts, which listen again when they start). The OS picks it
+/// with a bind to port 0. Another program can take it before the host binds it,
+/// so a stopped host gets a new one before it launches again (`GlobalState.withFreePort`).
+/// `pick` stands in for the OS in tests.
+func freePort(avoiding: Set<Int> = [], pick: () throws -> Int = osFreePort) throws -> Int {
+    for _ in 0..<20 {
+        let port = try pick()
+        if !avoiding.contains(port) { return port }
+    }
+    throw SimlessError("the OS kept giving ports that simless hosts hold")
+}
+
+/// The port the OS gives a bind to 127.0.0.1:0.
+func osFreePort() throws -> Int {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { throw SimlessError("cannot open a socket to find a free port") }
+    defer { close(fd) }
+    var addr = sockaddr_in()
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = 0
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let bound = withUnsafeMutablePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, len) == 0 && getsockname(fd, $0, &len) == 0 }
+    }
+    guard bound else { throw SimlessError("the OS gave no free port on 127.0.0.1") }
+    return Int(UInt16(bigEndian: addr.sin_port))
 }
 
 /// Whether nothing listens on 127.0.0.1:`port`.

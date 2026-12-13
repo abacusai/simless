@@ -25,7 +25,7 @@ enum Calibrate {
 
     static func run(ws: Workspace, slot: SlotRecord, options: Options) throws {
         let t = now()
-        let host = slot.stats() == nil ? try { try Slots.launch(slot, idleMinutes: ws.idleMinutes); return slot }() : slot
+        let host = slot.stats() == nil ? try Slots.launch(slot, idleMinutes: ws.idleMinutes) : slot
         let fixtures = options.only.map { [$0] } ?? (host.stats()?["fixtures"] as? [String] ?? [])
         guard !fixtures.isEmpty else { throw SimlessError("no fixtures registered in \(ws.config.fixturesFile)") }
         if let dir = options.imagesDir { try mkdirp(dir) }
@@ -33,7 +33,7 @@ enum Calibrate {
         let deviceType = options.device ?? simDeviceType
         let udid = try createSimulator(runtime: options.runtime, device: deviceType)
         defer { deleteSimulator(udid) }
-        let simPort = slot.port + 1000
+        let simPort = try freePort(avoiding: Set(GlobalState.load().slots.map(\.port)))
         try buildAndLaunch(ws: ws, udid: udid, port: simPort)
         let sim = try LineClient(port: simPort, timeout: 30)
         var mac = try host.client(timeout: 30)

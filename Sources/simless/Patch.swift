@@ -48,11 +48,11 @@ enum Patch {
         if mode == .warm, Native.isNative(slot) {
             // No warm mode natively: start the host again and load the patch into it.
             Slots.stop(slot)
-            try Slots.launch(slot, idleMinutes: ws.idleMinutes)
+            slot = try Slots.launch(slot, idleMinutes: ws.idleMinutes)
             if let why = try live(dylib: dylib, slot: slot) { throw SimlessError("could not load the patch: \(why)") }
             mode = .live
         }
-        if mode == .warm { try warm(dylib: dylib, slot: slot, ws: ws, settings: settings) }
+        if mode == .warm { try warm(dylib: dylib, slot: &slot, ws: ws, settings: settings) }
         slot.patch += 1
         slot.lastPatch = dylib
         slot.covered = scope.covered
@@ -361,7 +361,7 @@ enum Patch {
 
     /// Warm (~5–7 s, no permissions): the patch ships inside the slot app,
     /// which is re-signed, reinstalled and relaunched; the host loads it at start.
-    static func warm(dylib: String, slot: SlotRecord, ws: Workspace, settings: Workspace.Settings) throws {
+    static func warm(dylib: String, slot: inout SlotRecord, ws: Workspace, settings: Workspace.Settings) throws {
         let app = "\(slot.dir)/Debug-iphoneos/\(settings.wrapperName)"
         let dir = "\(app)/SimlessPatches"
         try? FileManager.default.removeItem(atPath: dir)
@@ -370,6 +370,6 @@ enum Patch {
         let signing = try Signing.material(team: settings.team)
         try Signing.sign(app, identity: signing.identity, entitlements: "\(slot.dir)/entitlements.plist")
         try Slots.install(slot, ws: ws)
-        try Slots.launch(slot, idleMinutes: ws.idleMinutes)
+        slot = try Slots.launch(slot, idleMinutes: ws.idleMinutes)
     }
 }
