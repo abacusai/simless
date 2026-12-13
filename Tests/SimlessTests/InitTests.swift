@@ -152,4 +152,13 @@ final class InitTests: XCTestCase {
         XCTAssertTrue(removed.last?.contains("no longer visible to the app's own builds") == true, "\(removed)")
         XCTAssertTrue(read(config.fixturesFile)?.contains("#if SIMLESS\n") == true)
     }
+
+    /// A write that fails leaves the kit, so the app still builds.
+    func testAFailedEditLeavesTheKit() throws {
+        let file = "\(root!)/App/DemoApp.swift"
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: file)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: file) }
+        XCTAssertThrowsError(try removeKit(root: root, config: config))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(root!)/\(config.kitFile)"))
+    }
 }

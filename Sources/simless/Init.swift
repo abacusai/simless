@@ -121,11 +121,8 @@ func removeKit(root: String, config: Config, listedInTarget: Bool = false) throw
     }
     if !blocked.isEmpty { return ([], blocked) }
 
+    // The edits first and the kit last: a failed write leaves the kit, and the app builds as before.
     var removed: [String] = []
-    if kitText != nil {
-        try FileManager.default.removeItem(atPath: kit)
-        removed.append("removed \(config.kitFile): SimlessRuntime serves renders")
-    }
     for edit in edits {
         try edit.text.write(toFile: "\(root)/\(edit.file)", atomically: true, encoding: .utf8)
         removed.append("removed the App hook from \(edit.file)")
@@ -133,6 +130,10 @@ func removeKit(root: String, config: Config, listedInTarget: Bool = false) throw
     if let guarded {
         try guarded.write(toFile: fixtures, atomically: true, encoding: .utf8)
         removed.append("put \(config.fixturesFile) under #if SIMLESS: only the dylibs simless compiles use it now, so its other declarations (mocks, helpers) are no longer visible to the app's own builds")
+    }
+    if kitText != nil {
+        try FileManager.default.removeItem(atPath: kit)
+        removed.insert("removed \(config.kitFile): SimlessRuntime serves renders", at: 0)
     }
     return (removed, [])
 }
