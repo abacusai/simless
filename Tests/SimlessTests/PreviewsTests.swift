@@ -259,6 +259,7 @@ final class PreviewsTests: XCTestCase {
         let note = try XCTUnwrap(Previews.clashNote(m))
         XCTAssertTrue(note.hasPrefix("note: left out because their fixtures would share a name: a/Views/NoteRow.swift and b/Views/NoteRow.swift both have a preview named NoteRow.Short"))
         XCTAssertTrue(note.hasSuffix("Rename them and run `simless up` again."))
+        XCTAssertNotNil(Previews.strictFailure(m, root: "/w", manifestPath: "/w/previews.json"))
     }
 
     func testTwoAppsInFilesOfOneNameAreLeftOut() {
@@ -310,6 +311,39 @@ final class PreviewsTests: XCTestCase {
         var one = PatchScope.Input()
         one.sources = ["/w/App/NotesApp.swift": app]
         XCTAssertEqual(Previews.generate(one, skip: [:]).entries.map(\.name), ["root"])
+    }
+
+    func testStrictPassesWhenOnlyALocalPackagesPreviewIsLeftOut() {
+        var i = PatchScope.Input()
+        i.sources = ["/w/App/ContentView.swift": shortPreview, "/w/Core/ContentView.swift": shortPreview]
+        i.moduleOf = ["/w/Core/ContentView.swift": "Core"]
+        let m = Previews.Manifest(dylib: "/tmp/previews.dylib", entries: Previews.generate(i, skip: [:]).entries)
+        XCTAssertNil(Previews.strictFailure(m, root: "/w", manifestPath: "/w/previews.json"))
+    }
+
+    func testStrictFailsWhenAnAppPreviewIsLeftOut() throws {
+        var compiled = 0
+        let m = try Previews.compileLeavingOut(twoApps()) { _, _ in
+            compiled += 1
+            if compiled == 1 { throw SimlessError("patch compile failed\n/w/Watch/NotesWatchApp.swift:2:8: error: no such module 'WatchKit'") }
+            return "/tmp/previews.dylib"
+        }
+        let failure = Previews.strictFailure(m, root: "/w", manifestPath: "/w/previews.json")
+        XCTAssertTrue(failure?.hasPrefix("--strict: 1 of ") == true)
+        XCTAssertTrue(failure?.contains("left out: NotesWatchApp.root (doesn't compile outside Xcode's previews: no such module 'WatchKit')") == true)
+    }
+
+    func testStrictFailsWhenThePreviewsHaveNoLibrary() {
+        let m = Previews.Manifest(dylib: nil, entries: [.init(name: "A", file: "/w/A.swift", line: 1)],
+                                  failure: "previews still don't compile after 5 rounds")
+        XCTAssertEqual(Previews.strictFailure(m, root: "/w", manifestPath: "/w/previews.json"),
+                       "--strict: 1 of 1 previews not generated; previews still don't compile after 5 rounds; previews: 0 of 1 generated")
+    }
+
+    func testStrictPassesWhenOnlyAWidgetPreviewIsLeftOut() throws {
+        let m = try Previews.compileLeavingOut(twoApps()) { _, _ in "/tmp/previews.dylib" }
+        XCTAssertEqual(m.entries.compactMap(\.skipped), [Previews.widgetReason])
+        XCTAssertNil(Previews.strictFailure(m, root: "/w", manifestPath: "/w/previews.json"))
     }
 
     func testAPatchCompilesWhatItAsksForAsTheBuildNamedIt() throws {

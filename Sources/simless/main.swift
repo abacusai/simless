@@ -9,8 +9,9 @@ let usage = """
 simless: fast, headless, simulator-free SwiftUI checks for AI agents.
 
   simless init [--no-hook] [--template <dir>]         set up this repo (.simless.json, SimlessKit, fixtures, App.init hook)
-  simless up [--no-tests]          build for iOS, install this worktree's slot (unsigned), start its host;
+  simless up [--no-tests] [--strict]   build for iOS, install this worktree's slot (unsigned), start its host;
         also prepares local packages' tests and the test hosts (--no-tests skips that)
+        --strict: exit 1 when a #Preview or the App is left out or the previews don't load
   simless render <fixture|all>     render and print the accessibility tree + issues
   simless start                    start this worktree's installed host if it is stopped (no build, about a second)
         and print {"slot", "port", "dir"} as JSON; `simless up` installs it first
@@ -483,6 +484,7 @@ func cmdUp(_ args: Args) throws {
     // Fixtures from #Preview blocks and the App, compiled while the slot gets ready.
     let previewsBuilt = DispatchGroup()
     var previewsError: Error?
+    var notLoaded: String?
     if ws.config.previews != false {
         DispatchQueue.global().async(group: previewsBuilt) {
             do { try Previews.build(ws: ws, slot: slot, settings: settings) } catch { previewsError = error }
@@ -501,7 +503,7 @@ func cmdUp(_ args: Args) throws {
     let live = try Slots.launch(slot, idleMinutes: ws.idleMinutes)
     previewsBuilt.wait()
     if let previewsError { Log.info("note: fixtures from #Preview blocks weren't built: \(previewsError)") }
-    else { Previews.load(live) }
+    else { notLoaded = Previews.load(live) }
     let stats = live.stats() ?? [:]
     let fixtures = stats["fixtures"] as? [String] ?? []
     if let kit = stats["kit"] as? Int ?? (stats.isEmpty ? nil : 1), kit < requiredKit {
@@ -515,6 +517,16 @@ func cmdUp(_ args: Args) throws {
     if let note = skillNote() { print(note) }
     testsReady.wait()
     Cleanup.enforceDiskLimit(keeping: ws)
+    // The host runs and renders what was built; --strict fails the command
+    // when a preview isn't among it, so a pipeline sees the one that broke.
+    if args.flags.contains("--strict") {
+        if let previewsError { throw SimlessError("--strict: the previews weren't built: \(previewsError)") }
+        if let m = Previews.manifest(ws),
+           let failure = Previews.strictFailure(m, root: ws.root, manifestPath: Previews.manifestPath(ws)) {
+            throw SimlessError(failure)
+        }
+        if let notLoaded { throw SimlessError("--strict: the previews weren't loaded into the host: \(notLoaded)") }
+    }
 }
 
 func cmdRender(_ args: Args) throws {
