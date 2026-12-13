@@ -163,7 +163,12 @@ func cmdInit(_ args: Args) throws {
         }
     }
 
-    let kit = "\(root)/\(config.kitFile)"
+    // The kit where the config says, or wherever it is in the sources.
+    let kitFile = Workspace(root: root, config: config).findKit()
+    if let kitFile, kitFile != config.kitFile {
+        print("note: SimlessKit is at \(kitFile), but kitDir in \(Workspace.configName) points at \(config.kitDir); set kitDir to its folder")
+    }
+    let kit = "\(root)/\(kitFile ?? config.kitFile)"
     let fixtures = "\(root)/\(config.fixturesFile)"
     let configLine = existing != nil ? "kept \(Workspace.configName) (--force rewrites it)"
         : "wrote \(Workspace.configName): project \(project), scheme \(scheme), app \(appTarget), tests \(testTarget.isEmpty ? "none" : testTarget)\(packages.isEmpty ? "" : ", packages " + packages.joined(separator: ", "))"
@@ -181,7 +186,8 @@ func cmdInit(_ args: Args) throws {
         print("\nNext:\n\(kitless)")
         return
     case .remove:
-        let (removed, blocked) = try removeKit(root: root, config: config, listedInTarget: !isSynchronized(config.kitDir))
+        let (removed, blocked) = try removeKit(root: root, config: config, kitFile: kitFile,
+                                               listedInTarget: !isSynchronized(((kitFile ?? config.kitFile) as NSString).deletingLastPathComponent))
         guard blocked.isEmpty else {
             print(configLine)
             fflush(stdout)
@@ -201,7 +207,7 @@ func cmdInit(_ args: Args) throws {
         break
     }
 
-    try mkdirp("\(root)/\(kitDir)")
+    try mkdirp((kit as NSString).deletingLastPathComponent)
     let hadKit = exists(kit)
     try? fm.removeItem(atPath: kit)
     try fm.copyItem(atPath: "\(Paths.toolRoot)/Templates/SimlessKit.swift", toPath: kit)
@@ -453,9 +459,15 @@ func cmdStart(_ args: Args) throws {
 
 func cmdUp(_ args: Args) throws {
     let ws = try Workspace.load()
+    // Who serves renders in this build, as of its start (recorded once it succeeds).
+    let kit = ws.findKit()
+    let kitInApp = kit != nil
+    if let kit, kit != ws.config.kitFile {
+        Log.info("note: SimlessKit is at \(kit), but kitDir in \(Workspace.configName) points at \(ws.config.kitDir): simless treats the app as carrying the kit; set kitDir to its folder")
+    }
     // Before anything is written: a refused `up` keeps the snapshot of the
     // build the host runs, so the next `reload` still sees every edit.
-    try ws.checkFixtureSources()
+    try ws.checkFixtureSources(kitInApp: kitInApp)
     Cleanup.capCompileCache(ws)
     let t = now()
     let buildStart = Date().timeIntervalSinceReferenceDate
@@ -465,8 +477,6 @@ func cmdUp(_ args: Args) throws {
     try ws.root.write(toFile: "\(ws.work)/worktree.txt", atomically: true, encoding: .utf8)
     let previousSnapshot = try? Data(contentsOf: URL(fileURLWithPath: ws.snapshotPath))
     let sourcesID = try ws.snapshotSources()
-    // Who serves renders in this build, as of its start (recorded once it succeeds).
-    let kitInApp = ws.kitInApp
     // What this build is built from, as of its start (recorded once it succeeds).
     let inputs = BuildState.current(ws, previous: BuildState.load(ws) ?? [:])
     Log.step("sources read in \(secs(t))")
@@ -509,7 +519,7 @@ func cmdUp(_ args: Args) throws {
     // The fresh build contains every edit; earlier patches must not be re-applied.
     slot.builtAt = buildStart
     slot.build = sourcesID
-    try slot.recordBuild(withKit: kitInApp)
+    try slot.recordBuild(withKit: kitInApp, kitPath: kit)
     slot.sources = sourcesID
     slot.patch = 0
     slot.lastPatch = nil
@@ -705,8 +715,11 @@ func render(slot start: SlotRecord, target: String, args: Args, ws: Workspace) t
 /// `currentRuntime` is the current runtime build's folder.
 func fullBuildReason(ws: Workspace, slot: SlotRecord, files: [String],
                      currentRuntime: () -> String = RuntimeBuild.currentDir) -> String? {
-    if ws.kitInApp != slot.kitInBuild { return ws.kitInApp ? "SimlessKit added" : "SimlessKit deleted" }
-    if files.contains("\(ws.root)/\(ws.config.kitFile)") { return "SimlessKit changed" }
+    // Without walking the sources: the build's kit, the configured path, or an edited file that is a kit.
+    let kits = Set([ws.config.kitFile] + (slot.kitPath.map { [$0] } ?? [])).map { "\(ws.root)/\($0)" }
+    let kitInApp = kits.contains(where: exists) || files.contains { !kits.contains($0) && Workspace.isKitSource($0) }
+    if kitInApp != slot.kitInBuild { return kitInApp ? "SimlessKit added" : "SimlessKit deleted" }
+    if files.contains(where: kits.contains) { return "SimlessKit changed" }
     if !slot.kitInBuild, !(Previews.manifest(ws)?.dylib.map(exists) ?? false) { return "the fixtures weren't built" }
     if !slot.kitInBuild, RuntimeHost.injectedBuild(slot) != currentRuntime() { return "SimlessRuntime changed" }
     return nil
@@ -1013,7 +1026,7 @@ do {
     case "clean": try Cleanup.clean(all: args.flags.contains("--all"))
     case "calibrate":
         let ws = try Workspace.load()
-        guard ws.kitInApp else { throw SimlessError(Calibrate.calibrateNeedsKit) }
+        guard ws.findKit() != nil else { throw SimlessError(Calibrate.calibrateNeedsKit) }
         try Calibrate.run(ws: ws, slot: try currentSlot(ws),
                           options: .init(only: args.positional.first, imagesDir: args.values["--png"],
                                          dark: args.flags.contains("--dark"),

@@ -42,9 +42,9 @@ final class RenderServerTests: XCTestCase {
     }
 
     func testTheModeIsTheKitFileInTheApp() throws {
-        XCTAssertFalse(ws.kitInApp)
+        XCTAssertNil(ws.findKit())
         try writeKit()
-        XCTAssertTrue(ws.kitInApp)
+        XCTAssertEqual(ws.findKit(), ws.config.kitFile)
     }
 
     func testOnlyHostsOfABuildWithoutTheKitGetTheRuntimesServer() {
@@ -158,17 +158,17 @@ final class RenderServerTests: XCTestCase {
 
     func testUpRefusesAnAppWithNoKitNoFixturesFileAndNoPreviews() throws {
         try setPreviews(false)
-        XCTAssertThrowsError(try ws.checkFixtureSources()) { error in
+        XCTAssertThrowsError(try ws.checkFixtureSources(kitInApp: ws.findKit() != nil)) { error in
             XCTAssertTrue("\(error)".contains("no fixtures"), "\(error)")
         }
         try setPreviews(true)
-        XCTAssertNoThrow(try ws.checkFixtureSources())
+        XCTAssertNoThrow(try ws.checkFixtureSources(kitInApp: ws.findKit() != nil))
         try setPreviews(false)
         try writeFixtures()
-        XCTAssertNoThrow(try ws.checkFixtureSources())
+        XCTAssertNoThrow(try ws.checkFixtureSources(kitInApp: ws.findKit() != nil))
         try FileManager.default.removeItem(atPath: "\(root!)/\(ws.config.fixturesFile)")
         try writeKit()
-        XCTAssertNoThrow(try ws.checkFixtureSources())
+        XCTAssertNoThrow(try ws.checkFixtureSources(kitInApp: ws.findKit() != nil))
     }
 
     /// The builds simless runs define SIMLESS, so a kitless app's fixtures file
@@ -219,5 +219,34 @@ final class RenderServerTests: XCTestCase {
         try kitless.recordBuild(withKit: true)
         kitless.builtWithKit = nil
         XCTAssertTrue(kitless.kitInBuild)
+    }
+
+    /// A kit moved out of kitDir is still the app's kit: one server, the app's.
+    func testAKitElsewhereInTheSourcesIsFound() throws {
+        try FileManager.default.createDirectory(atPath: "\(root!)/Src/Debug", withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: "\(Paths.toolRoot)/Templates/SimlessKit.swift", toPath: "\(root!)/Src/Debug/SimlessKit.swift")
+        XCTAssertEqual(ws.findKit(), "Src/Debug/SimlessKit.swift")
+        try FileManager.default.removeItem(atPath: "\(root!)/Src/Debug/SimlessKit.swift")
+        try "@MainActor\nenum SimlessHost {\n}\n".write(toFile: "\(root!)/Src/Host.swift", atomically: true, encoding: .utf8)
+        XCTAssertEqual(ws.findKit(), "Src/Host.swift")
+        try "enum SimlessHostKind {}\n".write(toFile: "\(root!)/Src/Host.swift", atomically: true, encoding: .utf8)
+        XCTAssertNil(ws.findKit())
+    }
+
+    /// reload follows the kit the build had, wherever it was, and a kit that
+    /// appears among the edits, without reading every source.
+    func testReloadFollowsAKitOutsideKitDir() throws {
+        var kit = slot(builtWithKit: nil)
+        defer { try? FileManager.default.removeItem(atPath: kit.dir) }
+        let elsewhere = "\(root!)/Src/Host.swift"
+        try "enum SimlessHost {}\n".write(toFile: elsewhere, atomically: true, encoding: .utf8)
+        try kit.recordBuild(withKit: true, kitPath: "Src/Host.swift")
+        XCTAssertNil(fullBuildReason(ws: ws, slot: kit, files: []))
+        XCTAssertEqual(fullBuildReason(ws: ws, slot: kit, files: [elsewhere]), "SimlessKit changed")
+        try FileManager.default.removeItem(atPath: elsewhere)
+        XCTAssertEqual(fullBuildReason(ws: ws, slot: kit, files: []), "SimlessKit deleted")
+        let kitless = slot(builtWithKit: false)
+        try "enum SimlessHost {}\n".write(toFile: elsewhere, atomically: true, encoding: .utf8)
+        XCTAssertEqual(fullBuildReason(ws: ws, slot: kitless, files: [elsewhere], currentRuntime: { "/r/x" }), "SimlessKit added")
     }
 }

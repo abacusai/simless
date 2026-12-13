@@ -27,7 +27,6 @@ enum Calibrate {
 
     static func run(ws: Workspace, slot: SlotRecord, options: Options) throws {
         // In the simulator only the app's kit serves renders: SimlessRuntime isn't loaded there.
-        guard ws.kitInApp else { throw SimlessError(calibrateNeedsKit) }
         let t = now()
         let host = slot.stats() == nil ? try Slots.launch(slot, idleMinutes: ws.idleMinutes) : slot
         let fixtures = options.only.map { [$0] } ?? (host.stats()?["fixtures"] as? [String] ?? [])

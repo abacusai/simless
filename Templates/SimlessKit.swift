@@ -104,6 +104,10 @@ enum SimlessHost {
                                                    queue: .main) { _ in MainActor.assumeIsolated { goHeadless() } }
         }
         guard let port else { return }
+        #if !SIMLESS_RUNTIME
+        // This kit serves renders: SimlessRuntime's copy stays off, so one server listens.
+        setenv("SIMLESS_KIT_SERVER", "1", 1)
+        #endif
         if let j = args.firstIndex(of: "--simless-idle"), j + 1 < args.count, let s = TimeInterval(args[j + 1]) {
             idleLimit = s
         }
@@ -112,6 +116,10 @@ enum SimlessHost {
     }
 
     private static func start(port: UInt16) {
+        #if SIMLESS_RUNTIME
+        // The app has a kit of its own, which serves renders (it ran in App.init, before this turn of the main queue).
+        if getenv("SIMLESS_KIT_SERVER") != nil { return runtimeLog("the app's SimlessKit serves renders; the runtime's server stays off") }
+        #endif
         goHeadless()
         removeStalePatches()
         Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in

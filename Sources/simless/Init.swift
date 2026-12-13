@@ -44,8 +44,8 @@ typealias SimlessUse = (file: String, line: Int, text: Substring)
 /// Each line that names SimlessHost in the .swift files of `config.sourceDirs`,
 /// outside the kit file. It skips hidden folders and the folder of another app:
 /// one with its own `.simless.json`, or with an Xcode project other than `config.project`.
-func simlessUses(root: String, config: Config, names: [String] = ["SimlessHost"], skipping: Set<String> = []) -> [SimlessUse] {
-    let kit = "\(root)/\(config.kitFile)"
+func simlessUses(root: String, config: Config, kitFile: String? = nil, names: [String] = ["SimlessHost"], skipping: Set<String> = []) -> [SimlessUse] {
+    let kit = "\(root)/\(kitFile ?? config.kitFile)"
     let ownProject = "\(root)/\(config.project)"
     var uses: [SimlessUse] = []
     for dir in config.sourceDirs {
@@ -85,12 +85,14 @@ func fixFor(_ use: SimlessUse) -> String {
 /// it changes nothing and returns each use in `blocked`. Puts the fixtures file under `#if SIMLESS`.
 /// `listedInTarget`: the kit is in no folder Xcode syncs, so the project lists
 /// it by reference, and deleting the file would break the build.
-func removeKit(root: String, config: Config, listedInTarget: Bool = false) throws -> (removed: [String], blocked: [String]) {
-    let kit = "\(root)/\(config.kitFile)"
+/// `kitFile` is where the kit is, from the root, when not at the configured path.
+func removeKit(root: String, config: Config, kitFile: String? = nil, listedInTarget: Bool = false) throws -> (removed: [String], blocked: [String]) {
+    let kitFile = kitFile ?? config.kitFile
+    let kit = "\(root)/\(kitFile)"
     let kitText = try? String(contentsOfFile: kit, encoding: .utf8)
-    let uses = simlessUses(root: root, config: config)
+    let uses = simlessUses(root: root, config: config, kitFile: kitFile)
     // Code outside the fixtures file that registers fixtures stops compiling in the app too.
-    let registryUses = simlessUses(root: root, config: config, names: ["SimlessRegistry", "simlessFixtures"],
+    let registryUses = simlessUses(root: root, config: config, kitFile: kitFile, names: ["SimlessRegistry", "simlessFixtures"],
                                    skipping: ["\(root)/\(config.fixturesFile)"])
     guard kitText != nil || !uses.isEmpty || !registryUses.isEmpty else { return ([], []) }
 
@@ -98,11 +100,11 @@ func removeKit(root: String, config: Config, listedInTarget: Bool = false) throw
     var edits: [(file: String, text: String)] = []
     var blocked: [String] = []
     if let kitText, !isSimlessKit(kitText) {
-        blocked.append("\(config.kitFile): simless did not write it; delete it by hand if it is an older SimlessKit")
+        blocked.append("\(kitFile): simless did not write it; delete it by hand if it is an older SimlessKit")
     }
     blocked += registryUses.map { "\($0.file):\($0.line): move it into \(config.fixturesFile), the one file only simless compiles (SimlessRegistry is only in SimlessKit.swift and SimlessRuntime)" }
     if kitText != nil, listedInTarget {
-        blocked.append("\(config.kitFile): the app target lists it by reference, so deleting the file would break the build. Remove it from the target in Xcode (or delete it there), then run `simless init --remove-kit` again for the App hook and the fixtures file")
+        blocked.append("\(kitFile): the app target lists it by reference, so deleting the file would break the build. Remove it from the target in Xcode (or delete it there), then run `simless init --remove-kit` again for the App hook and the fixtures file")
     }
     for file in Set(uses.map(\.file)).sorted() {
         let inFile = uses.filter { $0.file == file }
@@ -133,7 +135,7 @@ func removeKit(root: String, config: Config, listedInTarget: Bool = false) throw
     }
     if kitText != nil {
         try FileManager.default.removeItem(atPath: kit)
-        removed.insert("removed \(config.kitFile): SimlessRuntime serves renders", at: 0)
+        removed.insert("removed \(kitFile): SimlessRuntime serves renders", at: 0)
     }
     return (removed, [])
 }

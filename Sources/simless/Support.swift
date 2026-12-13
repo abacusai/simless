@@ -325,12 +325,17 @@ struct SlotRecord: Codable {
     /// needed the kit in every app.
     var kitInBuild: Bool { builtWithKit ?? !exists(kitlessMarker) }
     var kitlessMarker: String { "\(dir)/kitless-build" }
+    /// Where the installed build's kit is, from the worktree root, when it has one.
+    var kitPath: String? { try? String(contentsOfFile: "\(dir)/kit-path.txt", encoding: .utf8) }
 
-    /// Records the mode of the build the slot gets, in the record and in its folder.
-    mutating func recordBuild(withKit: Bool) throws {
+    /// Records the mode of the build the slot gets, in the record and in its
+    /// folder, with where its kit is (`kitPath`), if it has one.
+    mutating func recordBuild(withKit: Bool, kitPath: String? = nil) throws {
         builtWithKit = withKit
+        try? FileManager.default.removeItem(atPath: "\(dir)/kit-path.txt")
         if withKit {
             try? FileManager.default.removeItem(atPath: kitlessMarker)
+            if let kitPath { try mkdirp(dir); try kitPath.write(toFile: "\(dir)/kit-path.txt", atomically: true, encoding: .utf8) }
         } else {
             try mkdirp(dir)
             FileManager.default.createFile(atPath: kitlessMarker, contents: nil)
