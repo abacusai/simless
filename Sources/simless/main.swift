@@ -400,8 +400,7 @@ func currentSlot(_ ws: Workspace) throws -> SlotRecord {
 /// The slot with a running host, launching it if it is installed but stopped.
 func runningSlot(_ ws: Workspace) throws -> SlotRecord {
     let slot = try currentSlot(ws)
-    if slot.stats() == nil { try Slots.launch(slot, idleMinutes: ws.idleMinutes) }
-    return slot
+    return slot.stats() == nil ? try Slots.launch(slot, idleMinutes: ws.idleMinutes) : slot
 }
 
 /// Starts the installed host without building: what `render` and `act` do on first use, on its own, so a caller that
@@ -499,19 +498,19 @@ func cmdUp(_ args: Args) throws {
         try Slots.prepare(slot, ws: ws, settings: settings, embedded: false)
         try Slots.install(slot, ws: ws)
     }
-    try Slots.launch(slot, idleMinutes: ws.idleMinutes)
+    let live = try Slots.launch(slot, idleMinutes: ws.idleMinutes)
     previewsBuilt.wait()
     if let previewsError { Log.info("note: fixtures from #Preview blocks weren't built: \(previewsError)") }
-    else { Previews.load(slot) }
-    let stats = slot.stats() ?? [:]
+    else { Previews.load(live) }
+    let stats = live.stats() ?? [:]
     let fixtures = stats["fixtures"] as? [String] ?? []
     if let kit = stats["kit"] as? Int ?? (stats.isEmpty ? nil : 1), kit < requiredKit {
         Log.info("note: \(ws.config.kitFile) is from an older simless; run `simless init` to update it (keeps .simless.json and your fixtures). Until then, features that need the newer kit are off (see the changelog).")
     }
-    print("ready in \(secs(t)): \(slot.slotID) on :\(slot.port), \(stats["footprintMB"] ?? "?") MB")
+    print("ready in \(secs(t)): \(live.slotID) on :\(live.port), \(stats["footprintMB"] ?? "?") MB")
     print("fixtures (\(fixtures.count)): \(fixtures.isEmpty ? "none; register some in \(ws.config.fixturesFile)" : fixtures.joined(separator: ", "))")
     if let previews = Previews.summary(ws) { print(previews) }
-    print("live reload: \(Agent.liveStatus(probeSlot: slot).map { "off (\($0)); reloads use warm mode" } ?? "on")\(Native.isNative(slot) ? " (native: unsigned, no agent needed)" : "")")
+    print("live reload: \(Agent.liveStatus(probeSlot: live).map { "off (\($0)); reloads use warm mode" } ?? "on")\(Native.isNative(live) ? " (native: unsigned, no agent needed)" : "")")
     if let note = skillNote() { print(note) }
     testsReady.wait()
     Cleanup.enforceDiskLimit(keeping: ws)
@@ -529,7 +528,8 @@ let requiredKit = 5
 /// The kit each feature first needs (older kits keep working without it).
 let localeKit = 3, settleKit = 4, actKit = 5
 
-func render(slot: SlotRecord, target: String, args: Args, ws: Workspace) throws {
+func render(slot start: SlotRecord, target: String, args: Args, ws: Workspace) throws {
+    var slot = start
     if let size = args.values["--text-size"], !Render.textSizes.contains(size) {
         throw SimlessError("unknown text size '\(size)'; one of \(Render.textSizes.joined(separator: ", "))")
     }
@@ -545,7 +545,7 @@ func render(slot: SlotRecord, target: String, args: Args, ws: Workspace) throws 
         }
         if locale != nil || stats["locale"] != nil {
             Slots.stop(slot)
-            try Slots.launch(slot, idleMinutes: ws.idleMinutes, locale: locale)
+            slot = try Slots.launch(slot, idleMinutes: ws.idleMinutes, locale: locale)
             stats = slot.stats() ?? [:]
         }
     }
@@ -588,7 +588,7 @@ func render(slot: SlotRecord, target: String, args: Args, ws: Workspace) throws 
                     (text, issues) = try Render.run(slot: slot, fixture: fixture, options: options)
                 } catch let error as SimlessError where slot.stats() == nil {
                     crashed.append((fixture, CrashReport.summary(slot: slot, since: attempt) ?? error.description))
-                    try Slots.launch(slot, idleMinutes: ws.idleMinutes, locale: locale)
+                    slot = try Slots.launch(slot, idleMinutes: ws.idleMinutes, locale: locale)
                 }
             }
             do {
@@ -597,14 +597,14 @@ func render(slot: SlotRecord, target: String, args: Args, ws: Workspace) throws 
                 // Looking for a Stepper under the iPad idiom took the host down, so
                 // the phone idiom isn't the trouble: render with it.
                 let reason = CrashReport.summary(slot: slot, since: attempt) ?? error.description
-                try Slots.launch(slot, idleMinutes: ws.idleMinutes, locale: locale)
+                slot = try Slots.launch(slot, idleMinutes: ws.idleMinutes, locale: locale)
                 Log.info("note: \(fixture) crashed the host under the iPad idiom (\(reason)). Rendering it with the phone idiom.")
                 try retry()
             } catch let error as SimlessError where slot.stats() == nil {
                 // The render took the host down. SwiftUI's Stepper does that on the
                 // Mac, most often under the phone idiom: retry with the iPad idiom.
                 let reason = CrashReport.summary(slot: slot, since: attempt) ?? error.description
-                try Slots.launch(slot, idleMinutes: ws.idleMinutes, locale: locale)
+                slot = try Slots.launch(slot, idleMinutes: ws.idleMinutes, locale: locale)
                 if options.idiom != nil {
                     Log.info("note: \(fixture) crashed the host under the phone idiom (\(reason)). Rendering it with the iPad idiom.")
                     options.idiom = nil
@@ -655,7 +655,7 @@ func cmdReload(_ args: Args) throws {
         slot.stale = nil
         slot.sources = slot.build
         try GlobalState.update(slot)
-        try Slots.launch(slot, idleMinutes: ws.idleMinutes)
+        slot = try Slots.launch(slot, idleMinutes: ws.idleMinutes)
         print("edits since the last `simless up` were undone; the host shows that build again")
     } else if files.isEmpty {
         print("nothing edited since the last `simless up`")

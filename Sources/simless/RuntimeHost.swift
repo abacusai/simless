@@ -14,6 +14,7 @@ enum RuntimeHost {
         let settings = try ws.settings()
         let main = try currentSlot(ws)
         var slot = try GlobalState.slot(bundleBase: settings.bundleID, worktree: ws.root, kind: kind)
+        slot = try GlobalState.withFreePort(slot)
         let installed = ws.native ? Native.isNative(slot)
             : (try? FileManager.default.contentsOfDirectory(atPath: "\(slot.dir)/Debug-iphoneos/.XCInstall"))?.contains { $0.hasSuffix(".app") } ?? false
         if !installed || slot.builtAt < main.builtAt || !exists("\(slot.dir)/SimlessRuntime.dylib") {

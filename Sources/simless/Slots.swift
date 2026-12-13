@@ -232,14 +232,20 @@ enum Slots {
 
     /// Launches the host headless and waits until it answers. `locale` (e.g.
     /// "hr" or "pt-BR") sets the app's language and region for the whole process.
-    static func launch(_ slot: SlotRecord, idleMinutes: Int = 30, locale: String? = nil) throws {
+    /// Returns the slot as launched: with a new port if its old one went to another program.
+    @discardableResult
+    static func launch(_ stopped: SlotRecord, idleMinutes: Int = 30, locale: String? = nil) throws -> SlotRecord {
+        let slot = stopped.stats() == nil ? try GlobalState.withFreePort(stopped) : stopped
         if let team = try? Workspace.load(at: slot.worktree).settings().team { try RuntimeHost.refreshRuntime(slot, team: team) }
         var extra: [String] = []
         if let locale {
             extra += ["--simless-locale", locale, "-AppleLanguages", "(\(locale))",
                       "-AppleLocale", locale.replacingOccurrences(of: "-", with: "_")]
         }
-        if Native.isNative(slot) { return try launchNative(slot, idleMinutes: idleMinutes, extra: extra) }
+        if Native.isNative(slot) {
+            try launchNative(slot, idleMinutes: idleMinutes, extra: extra)
+            return slot
+        }
         // Fixtures can read files in the repository (read-only), like tests can.
         if let token = Sandbox.readToken(slot.worktree) { extra += ["--simless-sandbox", token] }
         let t = now()
@@ -296,7 +302,7 @@ enum Slots {
                 Log.step("host \(slot.slotID) up on :\(slot.port) in \(secs(t))")
                 Previews.load(slot)
                 try reapplyPatch(slot, hostPatch: stats["patch"] as? Int ?? 0)
-                return
+                return slot
             }
             Thread.sleep(forTimeInterval: 0.1)
         }
