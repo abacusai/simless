@@ -768,7 +768,7 @@ func cmdDoctor(_ args: Args) throws {
     uname(&arm)
     let machine = withUnsafeBytes(of: &arm.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     let developerDir = (try? Shell.check(["/usr/bin/xcode-select", "-p"]).trimmingCharacters(in: .whitespacesAndNewlines)) ?? ""
-    let xcodeLines = (try? Shell.run(["xcodebuild", "-version"]).out.split(separator: "\n").map(String.init)) ?? []
+    let xcodeLines = RuntimeBuild.toolVersions.xcode.split(separator: "\n").map(String.init)
     let xcode = xcodeLines.first?.replacingOccurrences(of: "Xcode ", with: "")
     let xcodeBuild = xcodeLines.dropFirst().first?.replacingOccurrences(of: "Build version ", with: "")
     let sdk = (try? Shell.check(["xcrun", "--sdk", "iphoneos", "--show-sdk-version"]))?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -951,7 +951,7 @@ do {
     case "skill": try cmdSkill(args)
     case "help", "-h", "--help": print(usage)
     case "version", "--version":
-        let xcode = (try? Shell.run(["xcodebuild", "-version"]).out.split(separator: "\n").first.map(String.init)) ?? nil
+        let xcode = RuntimeBuild.toolVersions.xcode.split(separator: "\n").first.map(String.init)
         print("simless \(version) · \(xcode ?? "Xcode not found") · macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
     default: print(usage); exit(2)
     }

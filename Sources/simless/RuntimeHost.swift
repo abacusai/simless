@@ -37,11 +37,43 @@ enum RuntimeHost {
     static func refreshRuntime(_ slot: SlotRecord, team: String) throws {
         let runtime = Native.isNative(slot) ? try RuntimeBuild.nativeDylib() : try RuntimeBuild.dylib(team: team)
         let copy = "\(slot.dir)/SimlessRuntime.dylib"
-        if mtime(copy) < mtime(runtime) || (try? FileManager.default.attributesOfItem(atPath: copy)[.size] as? Int) != (try? FileManager.default.attributesOfItem(atPath: runtime)[.size] as? Int) {
-            try? FileManager.default.removeItem(atPath: copy)
-            try FileManager.default.copyItem(atPath: runtime, toPath: copy)
+        if mtime(copy) < mtime(runtime) || (try? FileManager.default.attributesOfItem(atPath: copy)[.size] as? Int) != (try? FileManager.default.attributesOfItem(atPath: runtime)[.size] as? Int)
+            || !exists(module(slot)) {
+            try installRuntime(slot, dylib: runtime)
         }
     }
+
+    /// Copies `dylib`, a runtime of the current build, into the slot, with that
+    /// build's module (`moduleDir`), and records the build (`injectedBuild`).
+    static func installRuntime(_ slot: SlotRecord, dylib: String) throws {
+        let fm = FileManager.default
+        let copy = "\(slot.dir)/SimlessRuntime.dylib"
+        try? fm.removeItem(atPath: copy)
+        try fm.copyItem(atPath: dylib, toPath: copy)
+        let build = try RuntimeBuild.moduleDir()
+        try mkdirp(moduleDir(slot))
+        // A rename replaces the module in one step: a compile reading it meanwhile reads the old one or the new one.
+        let tmp = "\(moduleDir(slot))/.\(UUID().uuidString).swiftmodule"
+        try fm.copyItem(atPath: "\(build)/SimlessRuntime.swiftmodule", toPath: tmp)
+        guard rename(tmp, module(slot)) == 0 else {
+            try? fm.removeItem(atPath: tmp)
+            throw SimlessError("could not place SimlessRuntime.swiftmodule in \(slot.slotID): \(String(cString: strerror(errno)))")
+        }
+        try build.write(toFile: injectedRecord(slot), atomically: true, encoding: .utf8)
+    }
+
+    /// The folder of the slot's copy of SimlessRuntime.swiftmodule, for `-I`. It
+    /// is copied with each copy of the runtime the slot injects, so a dylib
+    /// compiled against it binds to that runtime.
+    static func moduleDir(_ slot: SlotRecord) -> String { "\(slot.dir)/runtime-module" }
+    static func module(_ slot: SlotRecord) -> String { "\(moduleDir(slot))/SimlessRuntime.swiftmodule" }
+
+    /// The runtime build folder the slot's runtime and module copies came from,
+    /// or nil for a slot from an older simless.
+    static func injectedBuild(_ slot: SlotRecord) -> String? {
+        try? String(contentsOfFile: injectedRecord(slot), encoding: .utf8)
+    }
+    static func injectedRecord(_ slot: SlotRecord) -> String { "\(slot.dir)/runtime-build.txt" }
 
     static func installedApp(_ slot: SlotRecord) throws -> String {
         if Native.isNative(slot) { return try Native.app(slot) }

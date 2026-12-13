@@ -5,8 +5,11 @@ import Foundation
 
 /// SimlessRuntime.dylib, injected into every host (see Runtime/Runtime.swift).
 /// Built from the simless source folder for this Xcode, signed with the team's
-/// identity, and cached until simless or Xcode changes.
+/// identity, and cached until simless, Xcode or the Swift compiler changes.
 enum RuntimeBuild {
+    /// The iOS version the runtime and its module are built for.
+    static let iosTarget = "17.0"
+
     static func dylib(team: String) throws -> String {
         let unsigned = try compiled()
         let dir = (unsigned as NSString).deletingLastPathComponent
@@ -45,32 +48,94 @@ enum RuntimeBuild {
     /// app's build, since it needs nothing from it).
     static func prebuild() { _ = try? compiled() }
 
-    /// The runtime compiled for this simless and Xcode, not yet signed.
-    static func compiled() throws -> String {
-        let sources = ((try? FileManager.default.contentsOfDirectory(atPath: "\(Paths.toolRoot)/Runtime")) ?? [])
+    /// Where this build's `SimlessRuntime.swiftmodule` is: the build folder.
+    /// Slots get a copy (`RuntimeHost.installRuntime`).
+    static func moduleDir() throws -> String { (try compiled() as NSString).deletingLastPathComponent }
+
+    /// The cache key of a runtime build. The Swift compiler's version is part of
+    /// it: a binary .swiftmodule loads only in the compiler that wrote it.
+    static func stamp(version: String, xcode: String, swiftc: String, sources: [(path: String, mtime: String)]) -> String {
+        shortHash(([version, xcode, swiftc] + sources.map { "\($0.path) \($0.mtime)" }).joined(separator: "|"))
+    }
+
+    /// A build folder holds a usable runtime only with both the library and its module.
+    static func isBuilt(_ dir: String) -> Bool {
+        exists("\(dir)/SimlessRuntime.dylib") && exists("\(dir)/SimlessRuntime.swiftmodule")
+    }
+
+    /// `xcodebuild -version` and `swiftc --version` (0.1 s and 0.2 s), read once
+    /// per process, and kept on disk for the Xcode they came from: every launch
+    /// asks for the runtime build's folder.
+    private static let versions = Locked<(xcode: String, swiftc: String)?>(nil)
+    static var toolVersions: (xcode: String, swiftc: String) {
+        if let v = versions.value { return v }
+        let dev = Shell.developerDir ?? (try? FileManager.default.destinationOfSymbolicLink(atPath: "/var/db/xcode_select_link")) ?? ""
+        let cache = "\(Paths.cache)/runtime/tools-\(toolsKey(developerDir: dev, toolchains: ProcessInfo.processInfo.environment["TOOLCHAINS"])).json"
+        var read: (xcode: String, swiftc: String)
+        if let data = FileManager.default.contents(atPath: cache), let pair = try? JSONDecoder().decode([String].self, from: data), pair.count == 2 {
+            read = (pair[0], pair[1])
+        } else {
+            read = ((try? Shell.run(["xcodebuild", "-version"]).out) ?? "", (try? Shell.run(["xcrun", "swiftc", "--version"]).out) ?? "")
+            if !read.xcode.isEmpty, !read.swiftc.isEmpty, (try? mkdirp("\(Paths.cache)/runtime")) != nil {
+                try? JSONEncoder().encode([read.xcode, read.swiftc]).write(to: URL(fileURLWithPath: cache), options: .atomic)
+            }
+        }
+        versions.mutate { $0 = read }
+        return read
+    }
+
+    /// What the tools' versions follow: the Xcode in use and when it was
+    /// installed or updated, its Swift compiler's, and a chosen toolchain.
+    static func toolsKey(developerDir dev: String, toolchains: String?) -> String {
+        let xcodeInfo = "\((dev as NSString).deletingLastPathComponent)/Info.plist"
+        let swiftc = "\(dev)/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc"
+        return shortHash([dev, toolchains ?? "", "\(mtime(xcodeInfo))", "\(mtime(swiftc))"].joined(separator: "|"))
+    }
+
+    /// The runtime's source files.
+    static func sources() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: "\(Paths.toolRoot)/Runtime")) ?? [])
             .filter { $0.hasSuffix(".swift") || $0.hasSuffix(".c") || $0.hasSuffix(".m") }.sorted().map { "\(Paths.toolRoot)/Runtime/\($0)" }
-        let xcode = (try? Shell.run(["xcodebuild", "-version"]).out) ?? ""
-        let stamp = shortHash(([version, xcode] + sources.map { "\($0) \(mtime($0))" }).joined(separator: "|"))
-        let dir = "\(Paths.cache)/runtime/\(stamp)"
+    }
+
+    /// The folder of the runtime build for this simless, Xcode, Swift compiler
+    /// and runtime sources, built or not.
+    static func currentDir() -> String {
+        let (xcode, swiftc) = toolVersions
+        return "\(Paths.cache)/runtime/\(stamp(version: version, xcode: xcode, swiftc: swiftc, sources: sources().map { ($0, "\(mtime($0))") }))"
+    }
+
+    /// The runtime compiled for this simless, Xcode and Swift compiler, not yet signed.
+    static func compiled() throws -> String {
+        let sources = Self.sources()
+        let dir = currentDir()
+        let stamp = (dir as NSString).lastPathComponent
         let out = "\(dir)/SimlessRuntime.dylib"
-        if exists(out) { markUsed(dir); return out }
-        return try withLock("runtime-build") {
-            if exists(out) { markUsed(dir); return out }
+        if isBuilt(dir) { markUsed(dir); return out }
+        try withLock("runtime-build") {
+            if isBuilt(dir) { markUsed(dir); return }
+            // A part-built folder (a library with no module) starts over empty,
+            // without the signed copies made from it.
+            try? FileManager.default.removeItem(atPath: dir)
             let t = now()
             try mkdirp(dir)
             let sdk = try Shell.check(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).trimmingCharacters(in: .whitespacesAndNewlines)
             var objects: [String] = []
             for c in sources where c.hasSuffix(".c") || c.hasSuffix(".m") {
                 let o = "\(dir)/\(((c as NSString).lastPathComponent as NSString).deletingPathExtension).o"
-                try Shell.check(["xcrun", "clang", "-c", "-O2", "-fobjc-arc", "-target", "arm64-apple-ios17.0", "-isysroot", sdk, c, "-o", o],
+                try Shell.check(["xcrun", "clang", "-c", "-O2", "-fobjc-arc", "-target", "arm64-apple-ios\(iosTarget)", "-isysroot", sdk, c, "-o", o],
                                 what: "compile \((c as NSString).lastPathComponent)")
                 objects.append(o)
             }
+            // The module lets the dylibs simless compiles for an app without
+            // SimlessKit `import SimlessRuntime`. They bind to the injected runtime at load time.
             try Shell.check(["xcrun", "swiftc", "-emit-library", "-O", "-module-name", "SimlessRuntime",
-                             "-target", "arm64-apple-ios17.0", "-sdk", sdk, "-swift-version", "5",
+                             "-emit-module", "-emit-module-path", "\(dir)/SimlessRuntime.swiftmodule",
+                             "-target", "arm64-apple-ios\(iosTarget)", "-sdk", sdk, "-swift-version", "5",
                              "-Xlinker", "-undefined", "-Xlinker", "dynamic_lookup", "-framework", "IOKit", "-framework", "Security",
                              "-o", out + ".tmp"]
                             + sources.filter { $0.hasSuffix(".swift") } + objects, what: "build SimlessRuntime")
+            // The library last: with it, the folder counts as built.
             try FileManager.default.moveItem(atPath: out + ".tmp", toPath: out)
             Log.step("built SimlessRuntime in \(secs(t))")
             // Builds no simless has used for a day go: another worktree, or another simless or Xcode, may still be
@@ -81,8 +146,8 @@ enum RuntimeBuild {
                 let used = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? .distantPast
                 if Date().timeIntervalSince(used) > 24 * 3600 { try? FileManager.default.removeItem(atPath: path) }
             }
-            return out
         }
+        return out
     }
 
     /// Marks a runtime build as in use, so the cleanup after another build keeps it.
