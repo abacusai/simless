@@ -102,10 +102,19 @@ enum Patch {
         return parts(deploymentTarget).lexicographicallyPrecedes(parts(RuntimeBuild.iosTarget)) ? RuntimeBuild.iosTarget : deploymentTarget
     }
 
+    /// The fixtures file a dylib for this build compiles, or nil for none. A
+    /// build with the kit always has one (the kit calls `simlessFixtures`). A
+    /// build without it may have none: its fixtures then are the `#Preview`
+    /// blocks and the App's root view.
+    static func fixturesFile(ws: Workspace, kitInBuild: Bool) -> String? {
+        let path = "\(ws.root)/\(ws.config.fixturesFile)"
+        return kitInBuild || exists(path) ? path : nil
+    }
+
     /// The entry file: `prelude` at the top level, then the entry point that
-    /// fills the registry `r` with `simlessFixtures` and `entry`, with `r` and
-    /// `address` in scope.
-    static func entrySource(appModule: String, kitInBuild: Bool, prelude: String, entry: String) -> String {
+    /// fills the registry `r` with `simlessFixtures` (when the dylib has the
+    /// fixtures file) and `entry`, with `r` and `address` in scope.
+    static func entrySource(appModule: String, kitInBuild: Bool, callsFixtures: Bool = true, prelude: String, entry: String) -> String {
         """
         import Foundation
         \(kitInBuild ? "" : "import SimlessRuntime")
@@ -119,7 +128,7 @@ enum Patch {
             MainActor.assumeIsolated {
                 let pointer = UnsafeRawPointer(bitPattern: address)!
                 let r = Unmanaged<SimlessRegistry>.fromOpaque(pointer).takeUnretainedValue()
-                simlessFixtures(r)
+        \(callsFixtures ? "        simlessFixtures(r)" : "")
         \(entry)
             }
         }
@@ -166,10 +175,11 @@ enum Patch {
 
         // The installed build's mode: the dylib binds to the registry it has.
         let kitInBuild = slot.kitInBuild
+        let fixturesFile = fixturesFile(ws: ws, kitInBuild: kitInBuild)
         let imports = sourceHeader(modules: modulesInvolved, kitInBuild: kitInBuild)
         var sources: [String] = []
         var originals: [String: String] = [:]   // patch copy -> edited file, for error messages
-        for file in [fixtures] + files.filter({ $0 != fixtures }) {
+        for file in (fixturesFile.map { [$0] } ?? []) + files.filter({ $0 != fixtures }) {
             let dst = "\(dir)/\(module)_\(sources.count)_\((file as NSString).lastPathComponent)"
             originals[dst] = file
             let body = try texts[file] ?? String(contentsOfFile: file, encoding: .utf8)
@@ -177,7 +187,8 @@ enum Patch {
             sources.append(dst)
         }
         let entry = "\(dir)/\(module)_entry.swift"
-        try entrySource(appModule: settings.moduleName, kitInBuild: kitInBuild, prelude: prelude, entry: entryCode)
+        try entrySource(appModule: settings.moduleName, kitInBuild: kitInBuild, callsFixtures: fixturesFile != nil,
+                        prelude: prelude, entry: entryCode)
             .write(toFile: entry, atomically: true, encoding: .utf8)
         sources.append(entry)
 

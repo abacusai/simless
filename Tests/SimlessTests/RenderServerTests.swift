@@ -18,10 +18,16 @@ final class RenderServerTests: XCTestCase {
             {"project": "App.xcodeproj", "scheme": "App", "appTarget": "App", "testTarget": "", "kitDir": "Src/Simless", "sourceDirs": ["Src"], "device": "iphone"}
             """.write(toFile: "\(root!)/.simless.json", atomically: true, encoding: .utf8)
         ws = try Workspace.load(at: root)
+        // A previews dylib, as `up` builds it: a kitless host has its fixtures.
+        try FileManager.default.createDirectory(atPath: Previews.dir(ws), withIntermediateDirectories: true)
+        let dylib = "\(Previews.dir(ws))/SimlessPreviews.dylib"
+        FileManager.default.createFile(atPath: dylib, contents: Data())
+        try JSONEncoder().encode(Previews.Manifest(dylib: dylib, entries: [])).write(to: URL(fileURLWithPath: Previews.manifestPath(ws)))
     }
 
     override func tearDown() {
         try? FileManager.default.removeItem(atPath: root)
+        try? FileManager.default.removeItem(atPath: ws.work)
     }
 
     func slot(builtWithKit: Bool?, kind: String? = nil) -> SlotRecord {
@@ -120,5 +126,85 @@ final class RenderServerTests: XCTestCase {
         XCTAssertEqual(Patch.target(deploymentTarget: "16.4", kitInBuild: false), "17.0")
         XCTAssertEqual(Patch.target(deploymentTarget: "17.0", kitInBuild: false), "17.0")
         XCTAssertEqual(Patch.target(deploymentTarget: "18.2", kitInBuild: false), "18.2")
+    }
+
+    func setPreviews(_ on: Bool) throws {
+        try """
+            {"project": "App.xcodeproj", "scheme": "App", "appTarget": "App", "testTarget": "", "kitDir": "Src/Simless", "sourceDirs": ["Src"], "device": "iphone", "previews": \(on)}
+            """.write(toFile: "\(root!)/.simless.json", atomically: true, encoding: .utf8)
+        ws = try Workspace.load(at: root)
+    }
+
+    func writeFixtures() throws {
+        try "// fixtures\n".write(toFile: "\(root!)/\(ws.config.fixturesFile)", atomically: true, encoding: .utf8)
+    }
+
+    /// No kit and no fixtures file: the fixtures are the #Preview blocks and the
+    /// App. The dylib leaves out the fixtures file and the call to `simlessFixtures`.
+    func testWithoutTheKitTheFixturesFileIsOptional() throws {
+        XCTAssertNil(Patch.fixturesFile(ws: ws, kitInBuild: false))
+        let entry = Patch.entrySource(appModule: "App", kitInBuild: false, callsFixtures: false, prelude: "", entry: "        simlessRegisterPreviews(r)")
+        XCTAssertFalse(entry.contains("simlessFixtures"))
+        XCTAssertTrue(entry.contains("simlessRegisterPreviews(r)"))
+        try writeFixtures()
+        XCTAssertEqual(Patch.fixturesFile(ws: ws, kitInBuild: false), "\(root!)/\(ws.config.fixturesFile)")
+    }
+
+    /// With the kit, every dylib compiles the fixtures file, as the kit calls it.
+    func testWithTheKitTheFixturesFileIsAlwaysCompiled() {
+        XCTAssertEqual(Patch.fixturesFile(ws: ws, kitInBuild: true), "\(root!)/\(ws.config.fixturesFile)")
+        XCTAssertTrue(Patch.entrySource(appModule: "App", kitInBuild: true, prelude: "", entry: "").contains("        simlessFixtures(r)\n"))
+    }
+
+    func testUpRefusesAnAppWithNoKitNoFixturesFileAndNoPreviews() throws {
+        try setPreviews(false)
+        XCTAssertThrowsError(try ws.checkFixtureSources()) { error in
+            XCTAssertTrue("\(error)".contains("no fixtures"), "\(error)")
+        }
+        try setPreviews(true)
+        XCTAssertNoThrow(try ws.checkFixtureSources())
+        try setPreviews(false)
+        try writeFixtures()
+        XCTAssertNoThrow(try ws.checkFixtureSources())
+        try FileManager.default.removeItem(atPath: "\(root!)/\(ws.config.fixturesFile)")
+        try writeKit()
+        XCTAssertNoThrow(try ws.checkFixtureSources())
+    }
+
+    /// The builds simless runs define SIMLESS, so a kitless app's fixtures file
+    /// (under `#if SIMLESS`) is left out of them by name.
+    func testABuildWithoutTheKitLeavesOutTheFixturesFile() {
+        XCTAssertEqual(Workspace.fixturesExclusion(kitInApp: true, fixturesFile: "Src/Simless/SimlessFixtures.swift"), [])
+        XCTAssertEqual(Workspace.fixturesExclusion(kitInApp: false, fixturesFile: "Src/Simless/SimlessFixtures.swift"),
+                       ["EXCLUDED_SOURCE_FILE_NAMES=$(inherited) SimlessFixtures.swift"])
+    }
+
+    /// Without the kit, the fixtures reach the host only in the previews dylib:
+    /// it is built with no preview too, and when every preview is left out.
+    func testWithoutTheKitThePreviewsDylibIsBuiltWithNoPreview() throws {
+        var input = PatchScope.Input()
+        input.sources = ["Notes.swift": "struct Notes {}\n"]
+        var compiled = 0
+        let none = try Previews.compileLeavingOut(input) { _, _ in compiled += 1; return "/tmp/previews.dylib" }
+        XCTAssertNil(none.dylib)
+        XCTAssertEqual(compiled, 0)
+        let fixtures = try Previews.compileLeavingOut(input, alwaysBuild: true) { gen, _ in
+            XCTAssertTrue(gen.calls.isEmpty)
+            compiled += 1
+            return "/tmp/previews.dylib"
+        }
+        XCTAssertEqual(fixtures.dylib, "/tmp/previews.dylib")
+        XCTAssertEqual(compiled, 1)
+    }
+
+    /// A kitless host whose previews dylib is gone has no fixtures: reload builds.
+    func testWithoutTheKitAMissingPreviewsDylibMakesReloadBuildTheApp() throws {
+        let kitless = slot(builtWithKit: false)
+        try FileManager.default.createDirectory(atPath: kitless.dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: kitless.dir) }
+        try "/r/x".write(toFile: RuntimeHost.injectedRecord(kitless), atomically: true, encoding: .utf8)
+        XCTAssertNil(fullBuildReason(ws: ws, slot: kitless, files: [], currentRuntime: { "/r/x" }))
+        try FileManager.default.removeItem(atPath: "\(Previews.dir(ws))/SimlessPreviews.dylib")
+        XCTAssertEqual(fullBuildReason(ws: ws, slot: kitless, files: [], currentRuntime: { "/r/x" }), "the fixtures weren't built")
     }
 }

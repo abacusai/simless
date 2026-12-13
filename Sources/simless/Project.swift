@@ -105,6 +105,26 @@ struct Workspace {
     /// `simless up` reads it as the build starts and records it (`SlotRecord.kitInBuild`).
     var kitInApp: Bool { exists("\(root)/\(config.kitFile)") }
 
+    /// Stops `up` when the app can have no fixture: no kit, no fixtures file, and
+    /// `"previews": false`. Without the kit, the fixtures are the fixtures file's,
+    /// when there is one, and the `#Preview` blocks and the App's root view.
+    func checkFixtureSources() throws {
+        guard !kitInApp, !exists("\(root)/\(config.fixturesFile)"), config.previews == false else { return }
+        throw SimlessError("no fixtures: the app has no \(config.fixturesFile), and \(Self.configName) sets \"previews\": false. Add \(config.fixturesFile) (under `#if SIMLESS`), or remove \"previews\": false to use the #Preview blocks and the App")
+    }
+
+    /// What `up` and `render` say when the host has no fixture.
+    func noFixturesHint(kitInBuild: Bool) -> String {
+        kitInBuild ? "register some in \(config.fixturesFile)" : "add #Preview blocks, or register some in \(config.fixturesFile)"
+    }
+
+    /// Without the kit, the app defines no SimlessRegistry and only the dylibs
+    /// simless compiles use the fixtures file. Its `#if SIMLESS` holds in the
+    /// builds simless runs, so they leave out every source file of its name.
+    static func fixturesExclusion(kitInApp: Bool, fixturesFile: String) -> [String] {
+        kitInApp ? [] : ["EXCLUDED_SOURCE_FILE_NAMES=$(inherited) \((fixturesFile as NSString).lastPathComponent)"]
+    }
+
     static func findRoot(from start: String = FileManager.default.currentDirectoryPath) -> String? {
         var url = URL(fileURLWithPath: start)
         while url.path != "/" {
@@ -302,8 +322,9 @@ struct Workspace {
 
     /// Full build of the app + unit-test bundle, unsigned (slots are signed by
     /// simless: ad hoc in the native mode, with the team wildcard profile in dfi).
-    func build() throws {
+    func build(kitInApp: Bool) throws {
         let project = try buildProject()
+        let exclusion = Self.fixturesExclusion(kitInApp: kitInApp, fixturesFile: config.fixturesFile)
         try mkdirp(work)
         // Lets garbage collection find build caches whose worktree is gone.
         try root.write(toFile: "\(work)/worktree.txt", atomically: true, encoding: .utf8)
@@ -317,7 +338,7 @@ struct Workspace {
                     let timing = ProcessInfo.processInfo.environment["SIMLESS_BUILD_TIMING"] == "1" ? ["-showBuildTimingSummary"] : []
                     return try Shell.run(["xcodebuild", action,
                                  "-project", project, "-scheme", config.scheme, "-configuration", "Debug",
-                                 "-destination", destination, "-derivedDataPath", derivedData] + timing + settings,
+                                 "-destination", destination, "-derivedDataPath", derivedData] + timing + settings + exclusion,
                                 cwd: root, logPath: buildLog)
                 }
             }

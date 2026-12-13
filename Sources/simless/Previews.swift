@@ -455,21 +455,25 @@ enum Previews {
     /// Compiles the previews and root for the current build. Previews that
     /// don't compile are left out with the reason, a few rounds at most. If
     /// the last round still fails, the manifest is saved with the reasons
-    /// and the build throws.
+    /// and the build throws. A build without SimlessKit gets its fixtures only
+    /// from this dylib, so it is built for it even with no preview, or with
+    /// `"previews": false` (the fixtures file alone).
     @discardableResult
     static func build(ws: Workspace, slot: SlotRecord, settings: Workspace.Settings) throws -> Manifest {
         let t = now()
         let d = dir(ws)
         try? FileManager.default.removeItem(atPath: d)
         try mkdirp(d)
-        let m = try compileLeavingOut(input(ws)) { gen, prelude in
+        var input = input(ws)
+        if ws.config.previews == false { input.sources = [:] }
+        let m = try compileLeavingOut(input, alwaysBuild: !slot.kitInBuild) { gen, prelude in
             try Patch.compile(ws: ws, slot: slot, settings: settings, files: gen.texts.keys.sorted(), texts: gen.texts,
                               name: "SimlessPreviews", dir: d, prelude: prelude, entry: "        simlessRegisterPreviews(r)",
                               forNewBuild: true)
         }
         try save(ws, m)
         if let failure = m.failure { throw SimlessError(failure) }
-        if m.dylib != nil {
+        if m.dylib != nil, !m.entries.isEmpty {
             let made = m.entries.filter { $0.skipped == nil }.count
             Log.step("previews: \(made) fixture(s) from #Preview\(m.entries.contains { $0.app == true && $0.skipped == nil } ? " and the App" : "") in \(secs(t))")
         }
@@ -479,8 +483,10 @@ enum Previews {
     /// Compiles the generated previews with `compile`, which gets them and the
     /// prelude and returns the library. Each failed round leaves out the
     /// previews its errors are in. If a round still fails after `rounds`, the
-    /// manifest has no library and says why in `failure`.
-    static func compileLeavingOut(_ input: PatchScope.Input, rounds: Int = 5,
+    /// manifest has no library and says why in `failure`. With no preview
+    /// left, there is no library unless `alwaysBuild` (the fixtures alone,
+    /// also when the last round left out the last preview).
+    static func compileLeavingOut(_ input: PatchScope.Input, rounds: Int = 5, alwaysBuild: Bool = false,
                                   compile: (Generated, String) throws -> String) throws -> Manifest {
         var skip: [Key: String] = [:]
         var lastError: SimlessError?
@@ -495,7 +501,7 @@ enum Previews {
         }
         for _ in 0..<rounds {
             let gen = generate(input, skip: skip)
-            guard !gen.calls.isEmpty else { return Manifest(dylib: nil, entries: gen.entries, clashes: clashes(gen)) }
+            guard !gen.calls.isEmpty || alwaysBuild else { return Manifest(dylib: nil, entries: gen.entries, clashes: clashes(gen)) }
             do {
                 return Manifest(dylib: try compile(gen, prelude(gen)), entries: gen.entries, clashes: clashes(gen))
             } catch let error as SimlessError where error.description.hasPrefix("patch compile failed") {
@@ -520,10 +526,19 @@ enum Previews {
         }
         // The last round can leave out every preview that remained.
         let gen = generate(input, skip: skip)
-        guard !gen.calls.isEmpty else { return Manifest(dylib: nil, entries: gen.entries, clashes: clashes(gen)) }
-        let firstError = lastError?.description.split(separator: "\n").first { $0.contains("error:") } ?? ""
+        guard !gen.calls.isEmpty else {
+            guard alwaysBuild else { return Manifest(dylib: nil, entries: gen.entries, clashes: clashes(gen)) }
+            // A build without the kit has its fixtures only in this library: the fixtures alone.
+            do {
+                return Manifest(dylib: try compile(gen, prelude(gen)), entries: gen.entries, clashes: clashes(gen))
+            } catch let error as SimlessError where error.description.hasPrefix("patch compile failed") {
+                return Manifest(dylib: nil, entries: gen.entries,
+                                failure: "every preview was left out for compile errors (\(skip.count)), and the fixtures alone don't compile either; \(firstError(error))",
+                                clashes: clashes(gen))
+            }
+        }
         return Manifest(dylib: nil, entries: gen.entries,
-                        failure: "previews still don't compile after \(rounds) rounds (\(skip.count) left out for compile errors); \(firstError.trimmingCharacters(in: .whitespaces))",
+                        failure: "previews still don't compile after \(rounds) rounds (\(skip.count) left out for compile errors); \(firstError(lastError))",
                         clashes: clashes(gen))
     }
 
