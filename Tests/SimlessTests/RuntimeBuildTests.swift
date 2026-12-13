@@ -40,4 +40,17 @@ final class RuntimeBuildTests: XCTestCase {
         FileManager.default.createFile(atPath: "\(dir)/SimlessRuntime.swiftmodule", contents: Data())
         XCTAssertTrue(RuntimeBuild.isBuilt(dir))
     }
+
+    /// The key never stands for "no Xcode": it names the developer folder in use.
+    func testTheToolsCacheNamesTheDeveloperFolder() {
+        XCTAssertFalse(RuntimeBuild.developerDir.isEmpty)
+        XCTAssertTrue(RuntimeBuild.toolsCache.hasPrefix("\(Paths.cache)/runtime/tools-"))
+        XCTAssertNotEqual(RuntimeBuild.toolsKey(developerDir: RuntimeBuild.developerDir, toolchains: nil), RuntimeBuild.toolsKey(developerDir: "", toolchains: nil))
+    }
+
+    func testAModuleFromAnotherCompilerIsRecognized() {
+        XCTAssertTrue(Patch.isModuleFromAnotherCompiler("error: module compiled with Swift 6.3 cannot be imported by the Swift 6.4 compiler: /x/SimlessRuntime.swiftmodule"))
+        XCTAssertTrue(Patch.isModuleFromAnotherCompiler("error: cannot load module 'SimlessRuntime' built with SDK 'iphoneos26.0' when using SDK 'iphoneos27.2'"))
+        XCTAssertFalse(Patch.isModuleFromAnotherCompiler("error: cannot find 'Foo' in scope"))
+    }
 }

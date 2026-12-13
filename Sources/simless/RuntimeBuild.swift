@@ -69,19 +69,30 @@ enum RuntimeBuild {
     private static let versions = Locked<(xcode: String, swiftc: String)?>(nil)
     static var toolVersions: (xcode: String, swiftc: String) {
         if let v = versions.value { return v }
-        let dev = Shell.developerDir ?? (try? FileManager.default.destinationOfSymbolicLink(atPath: "/var/db/xcode_select_link")) ?? ""
-        let cache = "\(Paths.cache)/runtime/tools-\(toolsKey(developerDir: dev, toolchains: ProcessInfo.processInfo.environment["TOOLCHAINS"])).json"
+        // A chosen toolchain has a compiler of its own, which the key can't tell apart: read it every time.
+        let cache = ProcessInfo.processInfo.environment["TOOLCHAINS"] != nil ? nil : toolsCache
         var read: (xcode: String, swiftc: String)
-        if let data = FileManager.default.contents(atPath: cache), let pair = try? JSONDecoder().decode([String].self, from: data), pair.count == 2 {
+        if let cache, let data = FileManager.default.contents(atPath: cache),
+           let pair = try? JSONDecoder().decode([String].self, from: data), pair.count == 2 {
             read = (pair[0], pair[1])
         } else {
             read = ((try? Shell.run(["xcodebuild", "-version"]).out) ?? "", (try? Shell.run(["xcrun", "swiftc", "--version"]).out) ?? "")
-            if !read.xcode.isEmpty, !read.swiftc.isEmpty, (try? mkdirp("\(Paths.cache)/runtime")) != nil {
+            if let cache, !read.xcode.isEmpty, !read.swiftc.isEmpty, (try? mkdirp("\(Paths.cache)/runtime")) != nil {
                 try? JSONEncoder().encode([read.xcode, read.swiftc]).write(to: URL(fileURLWithPath: cache), options: .atomic)
             }
         }
         versions.mutate { $0 = read }
         return read
+    }
+
+    /// Where the tool versions of the Xcode in use are kept.
+    static var toolsCache: String { "\(Paths.cache)/runtime/tools-\(toolsKey(developerDir: developerDir, toolchains: nil)).json" }
+
+    /// Forgets the tool versions, here and on disk: a module that a compile
+    /// couldn't load says they were wrong.
+    static func forgetToolVersions() {
+        try? FileManager.default.removeItem(atPath: toolsCache)
+        versions.mutate { $0 = nil }
     }
 
     /// What the tools' versions follow: the Xcode in use and when it was

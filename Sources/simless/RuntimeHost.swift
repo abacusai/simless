@@ -55,6 +55,13 @@ enum RuntimeHost {
         try? fm.removeItem(atPath: copy)
         try fm.copyItem(atPath: dylib, toPath: copy)
         let build = try RuntimeBuild.moduleDir()
+        try installModule(slot, build: build)
+        try build.write(toFile: injectedRecord(slot), atomically: true, encoding: .utf8)
+    }
+
+    /// Copies the module of the runtime build in folder `build` into the slot.
+    static func installModule(_ slot: SlotRecord, build: String) throws {
+        let fm = FileManager.default
         try mkdirp(moduleDir(slot))
         // A rename replaces the module in one step: a compile reading it meanwhile reads the old one or the new one.
         let tmp = "\(moduleDir(slot))/.\(UUID().uuidString).swiftmodule"
@@ -63,7 +70,6 @@ enum RuntimeHost {
             try? fm.removeItem(atPath: tmp)
             throw SimlessError("could not place SimlessRuntime.swiftmodule in \(slot.slotID): \(String(cString: strerror(errno)))")
         }
-        try build.write(toFile: injectedRecord(slot), atomically: true, encoding: .utf8)
     }
 
     /// Whether a launch keeps the slot's runtime as it is. Without the kit, the

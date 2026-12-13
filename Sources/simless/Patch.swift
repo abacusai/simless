@@ -220,8 +220,20 @@ enum Patch {
             for dir in includeDirs(map: map) where includes.insert(dir).inserted { args += ["-Xcc", "-I\(dir)"] }
         }
         let tc = now()
-        let r = try Shell.run(args + sources)
+        var r = try Shell.run(args + sources)
         Log.debug("swiftc \(secs(tc))")
+        if r.code != 0, !kitInBuild, isModuleFromAnotherCompiler(r.out) {
+            // The runtime module came from another compiler (the tool versions on disk
+            // were wrong): forget them, build the runtime for this one, and compile once more.
+            Log.info("  note: SimlessRuntime's module is from another Swift compiler; building it again")
+            RuntimeBuild.forgetToolVersions()
+            let build = try RuntimeBuild.moduleDir()
+            if !forNewBuild { try RuntimeHost.installModule(slot, build: build) }
+            if let i = args.lastIndex(of: "-I"), i + 1 < args.count, args[i + 1].hasSuffix("runtime-module") || args[i + 1].hasPrefix("\(Paths.cache)/runtime/") {
+                args[i + 1] = forNewBuild ? build : RuntimeHost.moduleDir(slot)
+            }
+            r = try Shell.run(args + sources)
+        }
         guard r.code == 0 else {
             throw SimlessError("patch compile failed:\n" + compilerErrors(r.out, originals: originals, lineOffset: modulesInvolved.count))
         }
@@ -236,6 +248,11 @@ enum Patch {
         }
         Log.debug("sign \(secs(ts))")
         return out
+    }
+
+    /// Whether a compile failed on a module that another Swift compiler wrote.
+    static func isModuleFromAnotherCompiler(_ log: String) -> Bool {
+        log.contains("module compiled with Swift") || log.range(of: #"cannot load module '[^']+' (built|compiled) with"#, options: .regularExpression) != nil
     }
 
     struct ModuleSettings: Hashable, CustomStringConvertible {
