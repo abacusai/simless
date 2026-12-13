@@ -304,9 +304,11 @@ struct Workspace {
             Log.step("building \(config.scheme) for \(native ? "iOS" : "Designed-for-iPad") (log: \(buildLog))")
             func run(_ action: String) throws -> Shell.Result {
                 try Cleanup.retryingPoisonedCache {
-                    try Shell.run(["xcodebuild", action,
+                    // SIMLESS_BUILD_TIMING=1 adds where the build's time went, by kind of task, at the end of its log.
+                    let timing = ProcessInfo.processInfo.environment["SIMLESS_BUILD_TIMING"] == "1" ? ["-showBuildTimingSummary"] : []
+                    return try Shell.run(["xcodebuild", action,
                                  "-project", project, "-scheme", config.scheme, "-configuration", "Debug",
-                                 "-destination", destination, "-derivedDataPath", derivedData] + Self.buildSettings,
+                                 "-destination", destination, "-derivedDataPath", derivedData] + timing + Self.buildSettings,
                                 cwd: root, logPath: buildLog)
                 }
             }
@@ -319,7 +321,9 @@ struct Workspace {
             }
             Log.step("built in \(secs(t))")
         } }
+        let settingsStart = now()
         try captureSettings(project: project)
+        Log.step("build settings read in \(secs(settingsStart))")
     }
 
     // MARK: - Build settings needed to compile patches

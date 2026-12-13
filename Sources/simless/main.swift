@@ -410,6 +410,7 @@ func cmdUp(_ args: Args) throws {
     let sourcesID = try ws.snapshotSources()
     // What this build is built from, as of its start (recorded once it succeeds).
     let inputs = BuildState.current(ws, previous: BuildState.load(ws) ?? [:])
+    Log.step("sources read in \(secs(t))")
     try? FileManager.default.removeItem(atPath: BuildState.path(ws))
     // Local packages' tests: the scheme's build-for-testing usually builds them
     // with the app. Sources as of now, for marking those bundles current.
