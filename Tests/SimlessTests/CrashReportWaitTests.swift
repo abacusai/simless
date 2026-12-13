@@ -10,7 +10,7 @@ final class CrashReportWaitTests: XCTestCase {
     var root: String!
     var reports: String!
     var slot: SlotRecord!
-    let noReport = "the host process died, and macOS wrote no crash report within"
+    let noReport = "the host process died, and macOS wrote no crash report"
 
     override func setUpWithError() throws {
         root = NSTemporaryDirectory() + "simless-crash-" + UUID().uuidString
@@ -21,6 +21,7 @@ final class CrashReportWaitTests: XCTestCase {
     }
 
     override func tearDown() {
+        try? FileManager.default.removeItem(atPath: slot.dir)
         try? FileManager.default.removeItem(atPath: root)
         try? FileManager.default.removeItem(atPath: Paths.workDir(forWorktree: root))
     }
@@ -48,9 +49,11 @@ final class CrashReportWaitTests: XCTestCase {
         try text.write(toFile: "\(slot.dir)/host.log", atomically: true, encoding: .utf8)
     }
 
-    func summary(since: Date, wait: Double, lateWait: Double) -> (text: String, symbols: [String], took: Double) {
+    func summary(since: Date, wait: Double, lateWait: Double,
+                 keepLooking: @escaping () -> Bool = { true }) -> (text: String, symbols: [String], took: Double) {
         let start = now()
-        let crash = CrashReport.summary(slot: slot, since: since, wait: wait, lateWait: lateWait, dir: reports)
+        let crash = CrashReport.summary(slot: slot, since: since, wait: wait, lateWait: lateWait, dir: reports,
+                                        keepLooking: keepLooking)
         return (crash.text, crash.symbols, now() - start)
     }
 
@@ -110,10 +113,44 @@ final class CrashReportWaitTests: XCTestCase {
         let since = Date()
         try writeReport(for: "com.example.other")
         let (text, symbols, took) = summary(since: since, wait: 0.1, lateWait: 1)
-        XCTAssertEqual(text, "\(noReport) 1 s; run it in a simulator to see the crash")
+        XCTAssertEqual(text, "\(noReport) within 1 s (SIMLESS_CRASH_REPORT_WAIT waits longer); run it in a simulator to see the crash")
         XCTAssertEqual(symbols, [])
         XCTAssertGreaterThanOrEqual(took, 1)
         XCTAssertLessThan(took, 3)
+    }
+
+    func testNoCrashReporterAnswersAtOnce() throws {
+        let since = Date()
+        let (text, symbols, took) = summary(since: since, wait: 0.1, lateWait: 30, keepLooking: { false })
+        XCTAssertEqual(text, "\(noReport); run it in a simulator to see the crash")
+        XCTAssertEqual(symbols, [])
+        XCTAssertLessThan(took, 1)
+    }
+
+    func testALateReportIsFoundWhileTheCrashReporterRuns() throws {
+        let since = Date()
+        let written = expectation(description: "report written")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) {
+            _ = try? self.writeReport()
+            written.fulfill()
+        }
+        var checks = 0
+        let (text, symbols, took) = summary(since: since, wait: 0.1, lateWait: 10, keepLooking: { checks += 1; return true })
+        wait(for: [written], timeout: 1)
+        XCTAssertTrue(text.hasPrefix("EXC_BAD_ACCESS (report: \(reports!)/"), text)
+        XCTAssertEqual(symbols, ["main"])
+        XCTAssertGreaterThan(took, 0.6)
+        XCTAssertLessThan(took, 5)
+        XCTAssertGreaterThan(checks, 1)
+    }
+
+    func testTheWaitEndsWhenToldToStop() throws {
+        let since = Date()
+        var checks = 0
+        // Running for the first check and one more, then gone: far short of the 30 s cap.
+        let (text, _, took) = summary(since: since, wait: 0.1, lateWait: 30, keepLooking: { checks += 1; return checks <= 2 })
+        XCTAssertTrue(text.hasPrefix(noReport), text)
+        XCTAssertLessThan(took, 5)
     }
 
     func testAReportWrittenBeforeSinceIsIgnored() throws {
