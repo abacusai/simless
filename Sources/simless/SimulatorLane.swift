@@ -69,6 +69,8 @@ enum SimulatorLane {
     /// installed one). Only a simulator named exactly like the device type
     /// counts: another session's simulator, booted or renamed, never stands in.
     static func destination(_ platform: String, ws: Workspace) -> Destination {
+        // A Mac target's tests need no simulator.
+        if platform == "macOS" { return .ready("platform=macOS") }
         let deviceType = platform == "watchOS" ? "Apple Watch Series 11 (46mm)" : (ws.config.calibrate?.device ?? Calibrate.simDeviceType)
         guard let out = try? Shell.run(["xcrun", "simctl", "list", "-j", "devices", "available"], stdoutOnly: true).out,
               let json = try? JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any],
