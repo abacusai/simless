@@ -48,12 +48,12 @@ enum SimulatorLane {
     }
 
     static func platform(sdk: String) -> String {
-        switch sdk {
-        case "watchos": return "watchOS"
-        case "appletvos": return "tvOS"
-        case "xros": return "visionOS"
-        default: return "iOS"
-        }
+        // Device and simulator names (`watchos`, `watchsimulator`), maybe with a version (`macosx14.0`).
+        if sdk.hasPrefix("watch") { return "watchOS" }
+        if sdk.hasPrefix("appletv") { return "tvOS" }
+        if sdk.hasPrefix("xr") { return "visionOS" }
+        if sdk.hasPrefix("macosx") { return "macOS" }
+        return "iOS"
     }
 
     /// `platform=<X> Simulator,name=<device>,OS=<version>` on the newest
