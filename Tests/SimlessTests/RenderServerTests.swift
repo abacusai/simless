@@ -215,6 +215,9 @@ final class RenderServerTests: XCTestCase {
         defer { try? FileManager.default.removeItem(atPath: kitless.dir) }
         try kitless.recordBuild(withKit: false)
         kitless.builtWithKit = nil
+        // A record with no build doesn't take the marker a slot of the folder left before.
+        XCTAssertTrue(kitless.kitInBuild)
+        kitless.builtAt = 1
         XCTAssertFalse(kitless.kitInBuild)
         try kitless.recordBuild(withKit: true)
         kitless.builtWithKit = nil

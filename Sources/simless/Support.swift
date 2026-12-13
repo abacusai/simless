@@ -323,7 +323,9 @@ struct SlotRecord: Codable {
     /// (`kitlessMarker`): an older simless rewrites the shared state without
     /// fields it doesn't know. With neither, the record is from a simless that
     /// needed the kit in every app.
-    var kitInBuild: Bool { builtWithKit ?? !exists(kitlessMarker) }
+    /// The folder counts only for a record that has a build: a new record for an
+    /// old slot folder starts without the marker (`GlobalState.slot`).
+    var kitInBuild: Bool { builtWithKit ?? !(builtAt > 0 && exists(kitlessMarker)) }
     var kitlessMarker: String { "\(dir)/kitless-build" }
     /// Where the installed build's kit is, from the worktree root, when it has one.
     var kitPath: String? { try? String(contentsOfFile: "\(dir)/kit-path.txt", encoding: .utf8) }
@@ -373,6 +375,9 @@ struct GlobalState: Codable {
             let port = try freePort(avoiding: Set(s.slots.map(\.port)))
             var r = SlotRecord(bundleBase: bundleBase, n: n, worktree: worktree, port: port)
             r.kind = kind
+            // The folder may be left from a slot of this number before: not its build's mode.
+            try? FileManager.default.removeItem(atPath: r.kitlessMarker)
+            try? FileManager.default.removeItem(atPath: "\(r.dir)/kit-path.txt")
             s.slots.append(r)
             try s.save()
             return r
