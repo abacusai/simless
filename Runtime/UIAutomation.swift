@@ -288,6 +288,35 @@ enum UIAutomation {
     static var keyWindow: UIWindow? { appWindows.last(where: \.isKeyWindow) ?? appWindows.last }
 }
 
+// MARK: - Strict clock
+
+/// Short waits that wake on time. macOS coalesces the timers of a process it treats as background, and a render host
+/// started under a launchd daemon (a CI host) is one: there a 16 ms main-queue timer fired after 139 ms and a run
+/// loop's own wake-up as late, so every idle check, keystroke and settle frame took several times longer than on a
+/// developer's Mac. A `.strict` dispatch timer with no leeway is exempt from that coalescing.
+enum StrictClock {
+    /// Runs `body` on the main queue after `seconds`.
+    static func after(_ seconds: Double, _ body: @escaping () -> Void) {
+        let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+        t.schedule(deadline: .now() + max(0, seconds), leeway: .nanoseconds(0))
+        t.setEventHandler { t.cancel(); body() }
+        t.resume()
+    }
+
+    /// `RunLoop.main.run(mode:before:)` until `seconds` have passed, woken on time by a strict timer on the main queue.
+    static func run(_ seconds: Double, modes: [RunLoop.Mode] = [.default]) {
+        let end = Date().addingTimeInterval(seconds)
+        let t = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+        t.schedule(deadline: .now() + max(0, seconds), leeway: .nanoseconds(0))
+        t.setEventHandler {}
+        t.resume()
+        defer { t.cancel() }
+        repeat {
+            for mode in modes { _ = RunLoop.main.run(mode: mode, before: end) }
+        } while Date() < end
+    }
+}
+
 // MARK: - Replies
 
 /// The answers to the last few hundred requests, by the id the UI test shim
@@ -825,6 +854,13 @@ enum ScreenUpdates {
 /// XCUITest waits for the app to go idle before acting; so does simless:
 /// until no layer animation is running (or the timeout, for endless loops).
 enum Idle {
+    /// How long one idle check waits, in seconds. `SIMLESS_IDLE_TICK_MS` sets it (default 16, clamped to 4...50): a
+    /// shorter tick finds the screen at rest sooner, a longer one spends less CPU polling. Read once.
+    private static let tick: Double = {
+        let ms = ProcessInfo.processInfo.environment["SIMLESS_IDLE_TICK_MS"].flatMap(Double.init) ?? 16
+        return min(max(ms, 4), 50) / 1000
+    }()
+
     @discardableResult
     static func wait(timeout: Double) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
@@ -834,7 +870,7 @@ enum Idle {
         var quiet = 0
         lastBusy = ""
         while Date() < deadline || (gliding && Date() < glideDeadline) {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.016))
+            StrictClock.run(tick)
             if animating() { quiet = 0 } else { quiet += 1 }
             if quiet >= 3 { return true }
         }
@@ -946,8 +982,8 @@ enum Input {
         let end = Date().addingTimeInterval(seconds)
         let tracking = RunLoop.Mode("UITrackingRunLoopMode")
         repeat {
-            RunLoop.main.run(mode: tracking, before: Date().addingTimeInterval(0.004))
-            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+            StrictClock.run(0.004, modes: [tracking])
+            StrictClock.run(0.004)
         } while Date() < end
     }
 
@@ -1099,7 +1135,7 @@ enum Scrolling {
             s = cur.superview
         }
         window.layoutIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        StrictClock.run(0.05)
     }
 }
 
@@ -1145,7 +1181,7 @@ enum Presentations {
         let atTop = scroll.map { $0.contentOffset.y <= -$0.adjustedContentInset.top + 1 } ?? true
         guard frame.contains(point), point.y < frame.minY + 120 || atTop else { return false }
         top.dismiss(animated: true)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        StrictClock.run(0.4)
         return true
     }
 
@@ -1345,7 +1381,7 @@ enum Keyboard {
             case "\n", "\r": r.insertText("\n")
             default: r.insertText(String(ch))
             }
-            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
+            StrictClock.run(0.005)
         }
         return nil
     }
