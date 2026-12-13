@@ -11,9 +11,9 @@ enum RuntimeBuild {
         let unsigned = try compiled()
         let dir = (unsigned as NSString).deletingLastPathComponent
         let out = "\(dir)/signed-\(shortHash(team))/SimlessRuntime.dylib"
-        if exists(out) { return out }
+        if exists(out) { markUsed(dir); return out }
         return try withLock("runtime-build") {
-            if exists(out) { return out }
+            if exists(out) { markUsed(dir); return out }
             try mkdirp((out as NSString).deletingLastPathComponent)
             try? FileManager.default.removeItem(atPath: out + ".tmp")
             try FileManager.default.copyItem(atPath: unsigned, toPath: out + ".tmp")
@@ -28,9 +28,9 @@ enum RuntimeBuild {
         let unsigned = try compiled()
         let dir = (unsigned as NSString).deletingLastPathComponent
         let out = "\(dir)/native/SimlessRuntime.dylib"
-        if exists(out) { return out }
+        if exists(out) { markUsed(dir); return out }
         return try withLock("runtime-build") {
-            if exists(out) { return out }
+            if exists(out) { markUsed(dir); return out }
             try mkdirp((out as NSString).deletingLastPathComponent)
             try? FileManager.default.removeItem(atPath: out + ".tmp")
             try FileManager.default.copyItem(atPath: unsigned, toPath: out + ".tmp")
@@ -53,9 +53,9 @@ enum RuntimeBuild {
         let stamp = shortHash(([version, xcode] + sources.map { "\($0) \(mtime($0))" }).joined(separator: "|"))
         let dir = "\(Paths.cache)/runtime/\(stamp)"
         let out = "\(dir)/SimlessRuntime.dylib"
-        if exists(out) { return out }
+        if exists(out) { markUsed(dir); return out }
         return try withLock("runtime-build") {
-            if exists(out) { return out }
+            if exists(out) { markUsed(dir); return out }
             let t = now()
             try mkdirp(dir)
             let sdk = try Shell.check(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -73,12 +73,21 @@ enum RuntimeBuild {
                             + sources.filter { $0.hasSuffix(".swift") } + objects, what: "build SimlessRuntime")
             try FileManager.default.moveItem(atPath: out + ".tmp", toPath: out)
             Log.step("built SimlessRuntime in \(secs(t))")
-            // Older builds of the runtime are no use once this one exists.
-            for old in (try? FileManager.default.contentsOfDirectory(atPath: "\(Paths.cache)/runtime")) ?? [] where old != stamp {
-                try? FileManager.default.removeItem(atPath: "\(Paths.cache)/runtime/\(old)")
+            // Builds no simless has used for a day go: another worktree, or another simless or Xcode, may still be
+            // using an older one (deleting it took the runtime away from a host starting there).
+            let root = "\(Paths.cache)/runtime"
+            for old in (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? [] where old != stamp {
+                let path = "\(root)/\(old)"
+                let used = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? .distantPast
+                if Date().timeIntervalSince(used) > 24 * 3600 { try? FileManager.default.removeItem(atPath: path) }
             }
             return out
         }
+    }
+
+    /// Marks a runtime build as in use, so the cleanup after another build keeps it.
+    private static func markUsed(_ dir: String) {
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: dir)
     }
 
     /// Xcode's test frameworks for an iOS app on the Mac (what xcodebuild puts
