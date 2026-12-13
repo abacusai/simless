@@ -142,18 +142,53 @@ enum UIAutomation {
                     hops += 1
                 }
             }
+            // A UIKit control can lag its element, as a menu's button can (Menus.openButtonMenu): when the tapped element's own
+            // control is not under the point, the touch goes where the control really is. The answer names the view the
+            // touch landed on, so a touch that did nothing can be explained.
+            var at = p
+            var how = "touch"
+            if count == 1, let target = Snapshotter.object(req), let control = Snapshotter.view(of: target) as? UIControl, control.window != nil {
+                let frame = control.convert(control.bounds, to: nil)
+                if !frame.isEmpty, !frame.contains(p) { at = CGPoint(x: frame.midX, y: frame.midY); how = "touch at its view" }
+            }
+            let landed = UIAutomation.appWindows.reversed().compactMap { $0.hitTest($0.convert(at, from: nil), with: nil) }.first
+            how += " on " + (landed.map { String(String(describing: type(of: $0)).suffix(48)) } ?? "nothing")
+            // A navigation bar's button (Back, a bar item): its action is sent directly. A synthesized touch reached the real
+            // Back button of a stack inside a sheet (it reported landing on _UIButtonBarButton) and nothing was popped, so it
+            // is activated directly, as the keyboard toolbar's buttons above are.
+            if count == 1, duration < 0.3,
+               let bar = sequence(first: landed, next: { $0?.superview }).compactMap({ $0 as? UIControl }).first(where: { String(describing: type(of: $0)).contains("ButtonBarButton") }),
+               bar.isEnabled, bar.responds(to: #selector(UIControl.sendActions(for:))) {
+                // Only when something is registered for the event; otherwise the normal touch below runs.
+                let registered = bar.allControlEvents
+                let event: UIControl.Event? = registered.contains(.primaryActionTriggered) ? .primaryActionTriggered
+                    : registered.contains(.touchUpInside) ? .touchUpInside : nil
+                if let event {
+                    bar.sendActions(for: event)
+                    Input.spin(0.03)
+                    return ["ok": true, "how": "bar button's action"]
+                }
+            }
+            // An alert's button (UIAlertController, SwiftUI .alert): its action is invoked directly, as UIKit does when the
+            // button is tapped, if it is enabled. Its selection is a gesture recognizer that a synthesized touch often does not
+            // fire in a window with no scene: the touch reported as landing on _UIAlertControllerActionView and the alert stayed
+            // up, its action never run. Falls back to the touch when the handler can't be read.
+            if count == 1, duration < 0.3, let pressed = AlertActions.press(landed) {
+                return ["ok": true, "how": pressed]
+            }
             for i in 0..<count {
-                if let e = Input.tap(at: p, duration: duration) { return ["ok": false, "error": e] }
+                if let e = Input.tap(at: at, duration: duration) { return ["ok": false, "error": e] }
                 if i + 1 < count { Input.spin(0.05) }
             }
             // A text view takes focus once its tap recognizer has waited out a
-            // double tap; the next action (typing) needs it focused.
+            // double tap; the next action (typing) needs it focused, so it is
+            // focused now instead of after that wait (0.6 s on every field: in a
+            // window with no scene the recognizer often never fires at all).
             if count == 1, let field, !field.isFirstResponder {
-                let end = Date().addingTimeInterval(0.6)
-                while !field.isFirstResponder && Date() < end { Input.spin(0.02) }
-                if !field.isFirstResponder { _ = field.becomeFirstResponder() }
+                _ = field.becomeFirstResponder()
+                Input.spin(0.03)
             }
-            return ["ok": true, "how": "touch"]
+            return ["ok": true, "how": how]
         case "ui.drag":
             let from = req["from"] as? [Double] ?? [0, 0], to = req["to"] as? [Double] ?? [0, 0]
             let e = Input.drag(from: CGPoint(x: from[0], y: from[1]), to: CGPoint(x: to[0], y: to[1]),
@@ -477,6 +512,26 @@ enum Snapshotter {
             return CGRect(x: f.minX - origin.x, y: f.minY - origin.y, width: f.width, height: f.height)
         }
 
+        // The views of the presentation chain, from each window's root (layer 0) up to its topmost presented screen:
+        // an element's layer says which presented screen holds it, so a caller can read the top screen alone.
+        var presented: [UIView] = []
+        for window in UIAutomation.appWindows {
+            var vc = window.rootViewController
+            var i = 0
+            while let cur = vc, i < 20 {
+                if let v = cur.viewIfLoaded { presented.append(v) }
+                vc = cur.presentedViewController
+                i += 1
+            }
+        }
+        func layerOf(_ obj: NSObject) -> Int {
+            guard presented.count > 1, let view = Snapshotter.view(of: obj) else { return 0 }
+            for i in stride(from: presented.count - 1, through: 1, by: -1) where view.isDescendant(of: presented[i]) {
+                return presented[..<i].filter { $0.window === presented[i].window }.count
+            }
+            return 0
+        }
+
         // Inside an element's automationElements: XCUITest sees these, VoiceOver
         // (and so the accessibility audit) doesn't.
         var automationDepth = 0
@@ -505,6 +560,8 @@ enum Snapshotter {
             n["selected"] = traits.contains(.selected) || ((obj as? UIControl)?.isSelected ?? false)
             n["hittable"] = Hit.isHittable(obj, frame: f, window: windowBounds)
             if automationDepth > 0 { n["automationOnly"] = true }
+            let layer = layerOf(obj)
+            if layer > 0 { n["layer"] = layer }
             nodes.append(n)
             refs.append(obj)
             return nodes.count - 1
@@ -775,6 +832,7 @@ enum Idle {
         // the next query sees, so a glide gets longer than other animations.
         let glideDeadline = deadline.addingTimeInterval(4)
         var quiet = 0
+        lastBusy = ""
         while Date() < deadline || (gliding && Date() < glideDeadline) {
             RunLoop.main.run(until: Date().addingTimeInterval(0.016))
             if animating() { quiet = 0 } else { quiet += 1 }
@@ -1018,8 +1076,8 @@ enum Input {
         if dy > 0, ShareSheet.swipeDown(at: start) || Presentations.dismissSheet(at: start) { return nil }
         // A finger eases off before it lifts, so the glide after a swipe
         // doesn't carry a list more than about a screen.
-        simless_touch_set_swipe(true)
-        defer { simless_touch_set_swipe(false) }
+        simless_touch_set_swipe(dx, dy)
+        defer { simless_touch_set_swipe(0, 0) }
         return drag(from: CGPoint(x: start.x - CGFloat(dx) * 4, y: start.y - CGFloat(dy) * 4), to: end, press: 0,
                     velocity: velocity, hold: 0, release: velocity * 0.4)
     }
@@ -1390,7 +1448,12 @@ enum Screenshots {
         format.scale = 2
         let full = UIGraphicsImageRenderer(bounds: w.bounds, format: format).image { ctx in
             for window in UIAutomation.appWindows {
-                window.drawHierarchy(in: window.frame, afterScreenUpdates: true)
+                // A window that is never ordered on screen (the render host's) draws nothing as a whole, so each of
+                // its views is drawn in turn: the app's root, then a presented sheet's or alert's container above it.
+                for view in window.subviews where !view.isHidden && view.alpha > 0 {
+                    view.drawHierarchy(in: view.convert(view.bounds, to: window).offsetBy(dx: window.frame.minX, dy: window.frame.minY),
+                                       afterScreenUpdates: true)
+                }
             }
             if Keyboard.visible {
                 UIColor(white: 0.82, alpha: 1).setFill()
