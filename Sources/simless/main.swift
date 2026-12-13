@@ -12,7 +12,7 @@ simless: fast, headless, simulator-free SwiftUI checks for AI agents.
   simless up [--no-tests]          build for iOS, install this worktree's slot (unsigned), start its host;
         also prepares local packages' tests and the test hosts (--no-tests skips that)
   simless render <fixture|all>     render and print the accessibility tree + issues
-  simless act <fixture> <step>...  render, then tap/type/swipe/longpress/wait, then print the tree + issues
+  simless act <fixture> <step>...  render, then tap/type/swipe/longpress/wait/wait-for, then print the tree + issues
         steps: tap "<label|#id>"  type "<#id|label>" "<text>"  swipe up|down|left|right [on "<label|#id>"]
                longpress "<label|#id>"  wait <ms>   (and --device, --dark, --png, --json like render)
         [--dark] [--device iphone|iphone-small|iphone-max|ipad] [--matrix] [--png <file|dir>] [--json]

@@ -103,7 +103,9 @@ enum Act {
         }
         var failed: String?
         var lines = ["\(fixture) · act"]
-        var settled = false
+        // The render gave the fresh screen a frame, so the first step acts on sight; after a step that
+        // didn't settle, a target must hold still first (see Readiness).
+        var settled = true
         for step in steps {
             do {
                 let how = try perform(step, client: client, canvas: c, settled: &settled) { try readTree() }
@@ -155,6 +157,7 @@ enum Act {
         }
         func target(_ query: String) throws -> (node: [String: Any], generation: Int) {
             var readiness = Readiness(idleSettled: settled)
+            var pause = 0.016  // first recheck is quick, later ones back off
             let deadline = ContinuousClock.now + stepTimeout
             var snap: [String: Any], node: [String: Any]?, ready: Bool
             repeat {
@@ -162,7 +165,8 @@ enum Act {
                 node = find(query, in: snap["nodes"] as? [[String: Any]] ?? [])
                 ready = readiness.observe(node)
                 if ready || ContinuousClock.now >= deadline { break }
-                Thread.sleep(forTimeInterval: 0.05)
+                Thread.sleep(forTimeInterval: pause)
+                pause = 0.05
             } while true
             guard let node else {
                 let nodes = snap["nodes"] as? [[String: Any]] ?? []
@@ -178,6 +182,7 @@ enum Act {
         func waitFor(_ query: String, role: String?) throws {
             var sightings = Sightings(query: query, role: role, needed: settled ? 1 : 2)
             let deadline = ContinuousClock.now + stepTimeout
+            var pause = 0.016
             var nodes: [[String: Any]]
             repeat {
                 nodes = try readTree()["nodes"] as? [[String: Any]] ?? []
@@ -186,7 +191,8 @@ enum Act {
                     return
                 }
                 if ContinuousClock.now >= deadline { break }
-                Thread.sleep(forTimeInterval: 0.05)
+                Thread.sleep(forTimeInterval: pause)
+                pause = 0.05
             } while true
             let some = listed(nodes.compactMap { n in (n["label"] as? String).map { "\(n["role"] as? String ?? "element") \(Render.quoted($0))" } })
             throw SimlessError("no \(role ?? "element") \"\(query)\" after \(stepTimeout); on screen: \(some)")
