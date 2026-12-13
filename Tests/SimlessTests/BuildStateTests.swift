@@ -65,6 +65,13 @@ final class BuildStateTests: XCTestCase {
         XCTAssertFalse(BuildState.onlyPackageCode(changed, packageDirs: ["\(dir!)/src"]))
     }
 
+    /// A file no build bundles (a log, a note a tool wrote) isn't a resource: a reload stays a patch.
+    func testOnlyBundledFilesAreResources() {
+        XCTAssertEqual(BuildState.resources(["/w/App/reload.txt", "/w/App/notes.md", "/w/App/run.log", "/w/App/A.swift"]), [])
+        XCTAssertEqual(BuildState.resources(["/w/App/Info.plist", "/w/App/de.lproj/Main.strings", "/w/App/Icons.xcassets/a.imageset/a.png",
+                                             "/w/App/Font.ttf", "/w/Kit/Package.swift", "(the build's settings)"]).count, 6)
+    }
+
     func testOnlyPackageSwiftEditsSkipTheAppBuild() {
         let pkg = "/w/Packages/Kit"
         XCTAssertTrue(BuildState.onlyPackageCode(["\(pkg)/Sources/A/A.swift"], packageDirs: [pkg]))

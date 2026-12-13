@@ -117,13 +117,31 @@ enum BuildState {
     /// `Bundle.main` look first. Empty when there's no record of the last build.
     static func changedResources(_ ws: Workspace) -> [String] {
         guard let built = load(ws) else { return [] }
-        return resources(changed(from: built, to: current(ws, previous: built)))
+        // Only what the app's source folders and its packages hold reaches a build.
+        let dirs = (ws.config.sourceDirs + ws.packages).map { URL(fileURLWithPath: "\(ws.root)/\($0)").standardizedFileURL.path + "/" }
+        return resources(changed(from: built, to: current(ws, previous: built))).filter { f in f.hasPrefix("(") || dirs.contains { f.hasPrefix($0) } }
     }
 
-    /// The files of a change list that aren't Swift code: the manifest counts
-    /// as a resource, since it can add or drop resources.
+    /// Kinds of file an app or package build bundles (outside an asset catalog,
+    /// which counts whole). A log or a text file a tool left in the project isn't
+    /// one, so it doesn't cost a full build.
+    static let resourceExtensions: Set<String> = [
+        "xcstrings", "strings", "stringsdict", "plist", "json", "storyboard", "xib", "intentdefinition",
+        "xcdatamodel", "xcdatamodeld", "xcmappingmodel", "mlmodel", "mlpackage", "rcproject", "reality", "usdz", "scn", "scnassets",
+        "ttf", "otf", "png", "jpg", "jpeg", "heic", "pdf", "svg", "gif", "webp", "mp3", "m4a", "wav", "caf", "mp4", "mov", "metal",
+    ]
+
+    /// The changes a hot-reload patch can't carry: resources the build bundles,
+    /// the package manifest (it can add or drop resources), and the build's
+    /// settings. Swift code and files no build reads aren't among them.
     static func resources(_ changed: [String]) -> [String] {
-        changed.filter { !$0.hasSuffix(".swift") || ($0 as NSString).lastPathComponent == "Package.swift" }
+        changed.filter { f in
+            let name = (f as NSString).lastPathComponent
+            if name == "Package.swift" || f.hasPrefix("(") { return true }
+            if f.hasSuffix(".swift") { return false }
+            if f.contains(".xcassets/") || f.contains(".xcdatamodeld/") || f.contains(".lproj/") { return true }
+            return resourceExtensions.contains((name as NSString).pathExtension.lowercased())
+        }
     }
 
     /// Whether a package test run can skip the app's build: every changed file
