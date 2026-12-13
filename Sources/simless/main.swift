@@ -12,6 +12,9 @@ simless: fast, headless, simulator-free SwiftUI checks for AI agents.
   simless up [--no-tests]          build for iOS, install this worktree's slot (unsigned), start its host;
         also prepares local packages' tests and the test hosts (--no-tests skips that)
   simless render <fixture|all>     render and print the accessibility tree + issues
+  simless start                    start this worktree's installed host if it is stopped (no build, about a second)
+        and print {"slot", "port", "dir"} as JSON; `simless up` installs it first
+  simless current                  is the last build built from the files on disk? JSON {"current", "count", "changed"}; exit 1 when not
   simless act <fixture> <step>...  render, then tap/type/swipe/longpress/wait/wait-for, then print the tree + issues
         steps: tap "<label|#id>"  type "<#id|label>" "<text>"  swipe up|down|left|right [on "<label|#id>"]
                longpress "<label|#id>"  wait <ms>   (and --device, --dark, --png, --json like render)
@@ -29,6 +32,7 @@ simless: fast, headless, simulator-free SwiftUI checks for AI agents.
         [--from <file|->]: test ids from a file or stdin, one per line, as the results JSON writes them
         (unit and UI ids can be mixed: both run, one exit code)
         [--allow-missing]: an id that matches no test is fine (by default it's not run, and the run fails)
+        [--no-build]: never build first; when files changed since the last build, say which and run nothing
   simless test ui [UITarget[/Class[/method]]...]   XCUITest UI tests, unchanged, in hidden hosts
         (naming a UI test target, class or test runs it the same way)
         [--jobs <hosts, default up to 4>] [--device iphone|ipad|iphone,ipad] [--timeout <seconds per test, default 600>]
@@ -41,6 +45,7 @@ simless: fast, headless, simulator-free SwiftUI checks for AI agents.
   simless calibrate [fixture]     compare renders with an iOS Simulator (boots one, once per app)
         [--dark] [--png <dir>]: also dark mode; save both renders of every screen + a side-by-side report.md
         [--runtime <iOS version, e.g. 26.5>] [--sim-device <name, e.g. "iPhone 16e">]
+        [--settle <ms>]: time each side gives a screen for its async work before it's read
   simless status                   hosts, test runs going on and their share of the Mac, disk use
   simless down [--all]             stop this worktree's hosts, render, test and UI (or every worktree's); they start again on next use
   simless clean [--all]            remove this worktree's host, slot and build cache (--all: everything simless created)
@@ -348,6 +353,20 @@ func insertHook(in sourceDir: String) throws -> String? {
     return nil
 }
 
+/// The JSON `simless current` prints for the files that differ from the last build (project-relative).
+func currentAnswer(changed: [String]) -> [String: Any] {
+    ["current": changed.isEmpty, "count": changed.count, "changed": Array(changed.prefix(20))]
+}
+
+/// `simless current`: whether the last full build was built from the files on disk, as JSON, and which files differ.
+/// Exit 0 when it is, 1 when it is not (or there is no build). The one answer to "does this need a build".
+func cmdCurrent(_ args: Args) throws {
+    let ws = try Workspace.load()
+    let changed = BuildState.changed(ws).map { $0.hasPrefix(ws.root + "/") ? String($0.dropFirst(ws.root.count + 1)) : $0 }
+    print(String(decoding: try JSONSerialization.data(withJSONObject: currentAnswer(changed: changed), options: [.sortedKeys]), as: UTF8.self))
+    if !changed.isEmpty { exit(1) }
+}
+
 func cmdSkill(_ args: Args) throws {
     guard args.positional.first == "install" else { throw SimlessError("usage: simless skill install") }
     let dir = "\(Paths.home)/.claude/skills/simless"
@@ -385,6 +404,15 @@ func runningSlot(_ ws: Workspace) throws -> SlotRecord {
     return slot
 }
 
+/// Starts the installed host without building: what `render` and `act` do on first use, on its own, so a caller that
+/// stops the host between runs (to wipe its data) gets it back in about a second instead of a `simless up`.
+func cmdStart(_ args: Args) throws {
+    let slot = try runningSlot(try Workspace.load())
+    let out: [String: Any] = ["slot": slot.slotID, "port": slot.port, "dir": slot.dir]
+    let data = try JSONSerialization.data(withJSONObject: out, options: [.sortedKeys])
+    print(String(decoding: data, as: UTF8.self))
+}
+
 func cmdUp(_ args: Args) throws {
     let ws = try Workspace.load()
     Cleanup.capCompileCache()
@@ -398,6 +426,7 @@ func cmdUp(_ args: Args) throws {
     let sourcesID = try ws.snapshotSources()
     // What this build is built from, as of its start (recorded once it succeeds).
     let inputs = BuildState.current(ws, previous: BuildState.load(ws) ?? [:])
+    Log.step("sources read in \(secs(t))")
     try? FileManager.default.removeItem(atPath: BuildState.path(ws))
     // Local packages' tests: the scheme's build-for-testing usually builds them
     // with the app. Sources as of now, for marking those bundles current.
@@ -832,7 +861,9 @@ func cmdDown(_ args: Args) throws {
         let mine = worktree == here?.root ? " (this worktree)" : ""
         print("stopping \(list.count) host(s) of \(worktree)\(mine): \(list.map(\.slotID).joined(separator: ", "))")
     }
-    for s in running { Slots.stop(s) }
+    // Every host at once: each stop waits for its own process (a render host up to 3 s, then up to 5 s more for any
+    // instance left), and one after another a worktree's hosts took 15 s at the end of every test suite.
+    DispatchQueue.concurrentPerform(iterations: running.count) { Slots.stop(running[$0]) }
     print("stopped \(running.count) host(s); they start again on next use")
 }
 
@@ -881,6 +912,8 @@ do {
     case "init": try cmdInit(args)
     case "up": if args.flags.contains("--json") { JSONReport.up(args) } else { try cmdUp(args) }
     case "render": try cmdRender(args)
+    case "start": try cmdStart(args)
+    case "current": try cmdCurrent(args)
     case "reload": if args.flags.contains("--json") { JSONReport.reload(args) } else { try cmdReload(args) }
     case "act": try Act.run(args)
     case "test": try cmdTest(args)
@@ -896,7 +929,8 @@ do {
                                          dark: args.flags.contains("--dark"),
                                          runtime: args.values["--runtime"] ?? ws.config.calibrate?.runtime,
                                          device: args.values["--sim-device"] ?? ws.config.calibrate?.device,
-                                         idiom: ws.phoneIdiom(args.values["--idiom"])))
+                                         idiom: ws.phoneIdiom(args.values["--idiom"]),
+                                         settle: args.values["--settle"].flatMap(Double.init) ?? ws.config.settle))
     case "skill": try cmdSkill(args)
     case "help", "-h", "--help": print(usage)
     case "version", "--version":

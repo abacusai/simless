@@ -98,7 +98,7 @@ enum TestEngine {
     /// file it was built from changed, `simless up` runs first. (A run of
     /// package test targets alone after package edits doesn't need it: those
     /// build from current sources every run.) If that build fails, nothing runs.
-    static func ensureCurrentBuild(_ ws: Workspace, unitPart: [String]?, ui: Bool) throws {
+    static func ensureCurrentBuild(_ ws: Workspace, unitPart: [String]?, ui: Bool, noBuild: Bool = false) throws {
         let changed = BuildState.changed(ws)
         if changed.isEmpty { return }
         let packageDirs = ws.packages.map { URL(fileURLWithPath: "\(ws.root)/\($0)").standardizedFileURL.path + "/" }
@@ -108,12 +108,20 @@ enum TestEngine {
             && unitPart!.allSatisfy { packageTargets.contains(String($0.split(separator: "/").first ?? "")) }
         if packageOnly && onlyPackageTests { return }
         let shown = changed.prefix(3).map { $0.hasPrefix(ws.root + "/") ? String($0.dropFirst(ws.root.count + 1)) : $0 }
+        // A caller that builds itself (a build machine with its own settings and order) never gets a build from here.
+        if noBuild { throw SimlessError(staleBuildMessage(count: changed.count, shown: shown)) }
         Log.step("\(changed.count) file(s) changed since the last build (\(shown.joined(separator: ", "))\(changed.count > 3 ? ", ..." : "")): building again before testing")
         do {
             try cmdUp(Args([]))
         } catch {
             throw SimlessError("the tests can't run against the files on disk: building them failed, and the last build is older than your edits.\n\(error)")
         }
+    }
+
+    /// What `simless test --no-build` says when the last build isn't the files on disk (or there is none).
+    static func staleBuildMessage(count: Int, shown: [String]) -> String {
+        if shown == [BuildState.noRecord] { return "there is no build to test (nothing records what the last build was built from) and --no-build was given: nothing ran. Run `simless up` first" }
+        return "the build is older than the files on disk (\(count) changed: \(shown.joined(separator: ", "))\(count > shown.count ? ", ..." : "")) and --no-build was given: nothing ran. Run `simless up` first"
     }
 
     static let unitResults = "test-results.json"
@@ -153,7 +161,7 @@ enum TestEngine {
         let files = (runsUnit ? [unitResults] : []) + (runsUI ? [uiResults] : [])
         planned(files)
         for f in files { writeFailure(ws: ws, file: f, reason: "running") }
-        try ensureCurrentBuild(ws, unitPart: runsUnit ? unitPart : nil, ui: runsUI)
+        try ensureCurrentBuild(ws, unitPart: runsUnit ? unitPart : nil, ui: runsUI, noBuild: given.flags.contains("--no-build"))
         var ok = true
         if runsUnit {
             var unitArgs = args

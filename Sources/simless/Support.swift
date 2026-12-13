@@ -98,11 +98,25 @@ struct Shell {
 
     struct Result { let code: Int32; let out: String }
 
+    /// An xcodebuild that reads a project skips the check for newer package versions: the packages' versions are the
+    /// checkout's Package.resolved, and without the flag each invocation first asks every package's remote (seconds to
+    /// tens of seconds a call on a slow network or a busy machine). Calls without a build action (`-version`) and ones
+    /// that already pass the flag stay as they are.
+    static func skippingPackageUpdates(_ args: [String]) -> [String] {
+        guard args.first == "xcodebuild", !args.contains("-skipPackageUpdates") else { return args }
+        let actions: Set<String> = ["build", "build-for-testing", "test", "test-without-building", "analyze", "archive", "clean", "install"]
+        guard args.contains(where: { actions.contains($0) || $0 == "-list" || $0 == "-showBuildSettings" }) else { return args }
+        var out = args
+        out.insert("-skipPackageUpdates", at: 1)
+        return out
+    }
+
     /// Runs a command, capturing stdout+stderr (into `logPath` too, if given).
     @discardableResult
     /// `stdoutOnly`: discard stderr (for commands whose stdout is JSON).
     static func run(_ args: [String], cwd: String? = nil, env: [String: String] = [:],
                     logPath: String? = nil, useXcode: Bool = true, stdoutOnly: Bool = false) throws -> Result {
+        let args = skippingPackageUpdates(args)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: args[0].hasPrefix("/") ? args[0] : "/usr/bin/env")
         p.arguments = args[0].hasPrefix("/") ? Array(args.dropFirst()) : args

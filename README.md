@@ -183,6 +183,9 @@ simless up [--no-tests] [--json]  build, prepare this worktree's host, start it,
 simless render <fixture|all>      accessibility tree + issues
       [--dark] [--device iphone|iphone-small|iphone-max|ipad] [--matrix] [--png <file|dir>] [--json]
       [--locale <lang>] [--text-size xs…xxxl|ax1…ax5] [--idiom phone] [--settle <ms>]
+simless start                     start this worktree's installed host if it's stopped, without a build, and print
+                                  {"slot","port","dir"} as JSON (`simless up` installs it first)
+simless current                   whether the last build is the files on disk, as JSON; exit 1 when it isn't
 simless act <fixture> <step>...   render a fixture, interact with it, then print the tree and issues
       steps: tap "<label|#id>"  type "<#id|label>" "<text>"  swipe up|down|left|right [on "<label|#id>"]
              longpress "<label|#id>"  wait <ms>  wait-for "<label|#id>" [as <role>]
@@ -192,11 +195,12 @@ simless reload [files...]         hot-reload everything edited since `simless up
 simless test [Target/Class/method...|all]   unit tests on the Mac, local package tests included
       [--skip Target/Class/method]... [--timeout <seconds per test>] [--hosts <n>] [--jobs <tests at once>] [--agent]
       [--from <file|->]               test ids from a file or stdin, unit and UI ids mixed
+      [--no-build]                    never build first: fail, naming the changed files, when the build is stale or missing
 simless test ui [Target/Class/method...]   your XCUITest UI tests, without a simulator
       [--jobs <hosts>] [--device iphone|ipad|iphone,ipad] [--timeout <seconds per test>]
 simless test --simulator-only     the tests marked as needing a simulator, and the xcodebuild command for them
 simless calibrate [fixture]       compare renders with an iOS Simulator (boots one, run once per app)
-      [--dark] [--png <dir>] [--runtime <iOS version>] [--sim-device <name>] [--idiom phone]
+      [--dark] [--png <dir>] [--runtime <iOS version>] [--sim-device <name>] [--idiom phone] [--settle <ms>]
 simless status [--json]           hosts, test runs going on and their share of the Mac, disk use
 simless doctor [--json]           whether this Mac can run simless (macOS, Xcode, iOS SDK, disk), exit 1 if not
 simless down [--all]              stop this worktree's hosts, test and UI hosts included (--all: every worktree's,
@@ -274,11 +278,13 @@ jobs:
 
 `simless test` exits non-zero on any failed, crashed or missing test, and its results files are plain JSON for a report step. A runner without a login session (a LaunchDaemon, SSH) works too, because hosts render without a window server.
 
+Set `SIMLESS_COVERAGE_DIR=<dir>` to have render hosts write their coverage profiles (`.profraw`, plus the host's `executable` path) into `<dir>/<slot>`, so a CI job can merge them with its simulator coverage.
+
 ### Using simless as a merge check
 
 `simless test` exits 0 only when every selected test ran and passed. It exits non-zero when a test failed, crashed, ran out of time or never ran, when an id in the selection matches no test (`--allow-missing` lets that through), and when a test target the run had to cover produced no tests. For `simless test all` those are the app scheme's unit test targets and every local package's test targets. Tests marked simulator-only, `--skip`ped ones and those in a UI test target the scheme doesn't build are listed, but they don't count against the run.
 
-Tests always run against the files on disk. simless records every file the app's build reads (the project's folder and the local packages, test targets included), and when one has changed since the last build, `simless test` builds again first. If that build fails, nothing runs.
+Tests always run against the files on disk. simless records every file the app's build reads (the project's folder and the local packages, test targets included), and when one has changed since the last build, `simless test` builds again first. If that build fails, nothing runs. `simless test --no-build` never builds: when the build is stale or missing it names the changed files and runs nothing, for a caller that builds with its own settings. `simless current` answers the same question as JSON (`{"current": false, "count": 1, "changed": ["…"]}`) and exits 1 when the build is stale.
 
 <details>
 <summary><b>Results files and test statuses</b></summary>
