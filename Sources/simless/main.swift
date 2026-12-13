@@ -6,7 +6,9 @@ import Foundation
 let usage = """
 simless: fast, headless, simulator-free SwiftUI checks for AI agents.
 
-  simless init [--no-hook] [--template <dir>]         set up this repo (.simless.json, SimlessKit, fixtures, App.init hook)
+  simless init [--template <dir>]  set up this repo: writes .simless.json, nothing in the app (SimlessRuntime serves renders)
+        --kit [--no-hook]: also SimlessKit, a fixtures file and the App.init hook (simless calibrate needs them)
+        --remove-kit: take out the SimlessKit and App hook an older init added
   simless up [--no-tests] [--strict]   build for iOS, install this worktree's slot (unsigned), start its host;
         also prepares local packages' tests and the test hosts (--no-tests skips that)
         --strict: exit 1 when a #Preview or the App is left out or the previews don't load
@@ -147,16 +149,6 @@ func cmdInit(_ args: Args) throws {
         try enc.encode(config).write(to: URL(fileURLWithPath: configPath))
     }
 
-    try mkdirp("\(root)/\(kitDir)")
-    let kit = "\(root)/\(config.kitFile)"
-    try? fm.removeItem(atPath: kit)
-    try fm.copyItem(atPath: "\(Paths.toolRoot)/Templates/SimlessKit.swift", toPath: kit)
-    let fixtures = "\(root)/\(config.fixturesFile)"
-    let newFixtures = !fm.fileExists(atPath: fixtures)
-    if newFixtures {
-        try fm.copyItem(atPath: "\(Paths.toolRoot)/Templates/SimlessFixtures.swift", toPath: fixtures)
-    }
-
     // The generated build-variant project and test plans stay out of git
     // without touching .gitignore.
     if let exclude = try? Shell.check(["git", "-C", root, "rev-parse", "--git-path", "info/exclude"])
@@ -171,10 +163,59 @@ func cmdInit(_ args: Args) throws {
         }
     }
 
-    let synced = isSynchronized(config.kitDir)
-    let hook = args.flags.contains("--no-hook") ? nil : try insertHook(in: "\(root)/\(sourceDir)")
+    let kit = "\(root)/\(config.kitFile)"
+    let fixtures = "\(root)/\(config.fixturesFile)"
     let configLine = existing != nil ? "kept \(Workspace.configName) (--force rewrites it)"
         : "wrote \(Workspace.configName): project \(project), scheme \(scheme), app \(appTarget), tests \(testTarget.isEmpty ? "none" : testTarget)\(packages.isEmpty ? "" : ", packages " + packages.joined(separator: ", "))"
+    let kitless = """
+          1. Run `simless up`. The fixtures are the App's root view and the #Preview blocks\(exists(fixtures) ? ", and those in \(config.fixturesFile)" : ""); the app needs no simless file.
+          2. Screens in a set state (optional): register them in \(config.fixturesFile), a file under `#if SIMLESS` with `func simlessFixtures(_ r: SimlessRegistry)` (see the README).
+          3. Agents: `simless skill install` (once per machine) teaches Claude Code the workflow.
+        """
+    switch try initKitAction(kitInApp: exists(kit), kit: args.flags.contains("--kit"), removeKit: args.flags.contains("--remove-kit")) {
+    case .configOnly:
+        print(configLine)
+        if let text = try? String(contentsOfFile: fixtures, encoding: .utf8), guardFixtures(text) != nil {
+            print("note: \(config.fixturesFile) isn't under #if SIMLESS, so the app's own builds compile it and fail (SimlessRegistry is only in SimlessRuntime); `simless init --remove-kit` puts it there")
+        }
+        print("\nNext:\n\(kitless)")
+        return
+    case .remove:
+        let (removed, blocked) = try removeKit(root: root, config: config)
+        guard blocked.isEmpty else {
+            print(configLine)
+            fflush(stdout)
+            throw SimlessError("""
+                changed no app file: the app still uses SimlessHost, which only \(config.kitFile) defines. \
+                Fix each line below, then run `simless init --remove-kit` again.
+                \(blocked.map { "  " + $0 }.joined(separator: "\n"))
+                """)
+        }
+        print(configLine)
+        if removed.isEmpty { print("no \(config.kitFile) to remove") }
+        for line in removed { print(line) }
+        if let text = try? String(contentsOfFile: fixtures, encoding: .utf8), let guarded = guardFixtures(text) {
+            try guarded.write(toFile: fixtures, atomically: true, encoding: .utf8)
+            print("put \(config.fixturesFile) under #if SIMLESS: only the dylibs simless compiles use it now")
+        }
+        print("note: `simless calibrate` needs the kit; `simless init --kit` adds it back")
+        print("\nNext:\n\(kitless)")
+        return
+    case .write:
+        break
+    }
+
+    try mkdirp("\(root)/\(kitDir)")
+    let hadKit = exists(kit)
+    try? fm.removeItem(atPath: kit)
+    try fm.copyItem(atPath: "\(Paths.toolRoot)/Templates/SimlessKit.swift", toPath: kit)
+    let newFixtures = !fm.fileExists(atPath: fixtures)
+    if newFixtures {
+        try fm.copyItem(atPath: "\(Paths.toolRoot)/Templates/SimlessFixtures.swift", toPath: fixtures)
+    }
+
+    let synced = isSynchronized(config.kitDir)
+    let hook = args.flags.contains("--no-hook") ? nil : try insertHook(in: "\(root)/\(sourceDir)")
     print("""
         \(configLine)
         wrote \(config.kitFile)\(newFixtures ? " and \(config.fixturesFile)" : "")
@@ -191,6 +232,9 @@ func cmdInit(_ args: Args) throws {
           3. Register screens in \((config.fixturesFile as NSString).lastPathComponent), then run `simless up`.
           4. Agents: `simless skill install` (once per machine) teaches Claude Code the workflow.
         """)
+    if hadKit, !args.flags.contains("--kit") {
+        print("note: the app needs no SimlessKit any more, SimlessRuntime serves renders without it; `simless init --remove-kit` removes it and its App hook")
+    }
 }
 
 /// The .xcodeproj at the repository root, or in a subdirectory (e.g. ios/).
@@ -977,6 +1021,7 @@ do {
     case "clean": try Cleanup.clean(all: args.flags.contains("--all"))
     case "calibrate":
         let ws = try Workspace.load()
+        guard ws.kitInApp else { throw SimlessError(Calibrate.calibrateNeedsKit) }
         try Calibrate.run(ws: ws, slot: try currentSlot(ws),
                           options: .init(only: args.positional.first, imagesDir: args.values["--png"],
                                          dark: args.flags.contains("--dark"),

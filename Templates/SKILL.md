@@ -17,9 +17,11 @@ simless status        # fails with "no .simless.json" if the repo isn't set up
 
 If it isn't set up, do it yourself:
 
-1. Run `simless init` at the repo root. It writes `.simless.json` and `<App>/Simless/SimlessKit.swift` (generated, never edit), creates `SimlessFixtures.swift`, and adds the hook to the `@main` App's `init()`. Check the hook compiles. If the project doesn't use synchronized folders, add both Simless files to the app target.
-2. If app startup has side effects that a background render host shouldn't trigger (analytics, sync, network), guard them: `if !SimlessHost.isActive { ... }` (DEBUG only).
-3. Register fixtures (below), then run `simless up`. The first build takes a few minutes; later ones are incremental.
+1. Run `simless init` at the repo root. It writes `.simless.json` and nothing else: the app needs no simless code.
+2. If app startup has side effects that a background render host shouldn't trigger (analytics, sync, network), guard them: `if !ProcessInfo.processInfo.arguments.contains("--simless-port") { ... }`.
+3. Run `simless up`. The first build takes a few minutes, later ones are incremental. Add fixtures (below) for the screens the previews don't cover.
+
+An app that an older simless set up has `<App>/Simless/SimlessKit.swift` (generated, never edit) and a `SimlessHost.startIfRequested()` hook in the App's `init()`. Leave them: `simless init` keeps the kit up to date, and `simless init --remove-kit` takes them out if the user asks.
 
 `simless init` needs an Xcode project (not a workspace). A unit-test target is optional. simless needs no certificate, profile or other setup: if `simless up` asks for one, the project is in the `dfi` mode (`"mode": "dfi"` in `.simless.json`), so tell the user instead of improvising.
 
@@ -27,10 +29,10 @@ If it isn't set up, do it yourself:
 
 Some exist without any code: `root` (the app's first window, as the `@main` App builds it) and one per `#Preview` block, named `<File>.<preview name or number>`. When names are shared, two `@main` Apps are `<file name>.root` (`DemoApp.root`), previews in two files are `<folder>.<name>` (`Watch.ContentView.1`), and previews in one file are `<name>`, `<name>.2`. `simless up` lists them. Render those first. Add fixtures for states the previews don't show.
 
-`SimlessFixtures.swift` is normal app code:
+Register the rest in `<App>/Simless/SimlessFixtures.swift` (the folder is `kitDir` in `.simless.json`). Create it if it isn't there. Keep the whole file under `#if SIMLESS`: only simless compiles it (an app that still has SimlessKit has it under `#if DEBUG && os(iOS)`, leave that as it is).
 
 ```swift
-#if DEBUG && os(iOS)
+#if SIMLESS
 import SwiftUI
 
 @MainActor
@@ -92,7 +94,7 @@ NoteList.empty · light · iphone 402×874 · 31 ms · patch 2
 - **Look at a `--png`** when the change is visual: colors, images, clipping. Read the image file.
 - **Too much noise from a check?** If the user agrees the design is intended (for example small chips that Apple's accessibility audit accepts), set `checks.minTapTarget` or add the issue text to `checks.ignore` in `.simless.json`. Don't do that just to get a clean result.
 
-**Interacting:** `simless act <Fixture> <steps>` renders the fixture, runs the steps in order and prints the tree afterwards. Steps: `tap "<label or #id>"`, `type "<#id or label>" "<text>"` (focuses the field first), `swipe up|down|left|right [on "<label>"]`, `longpress "<label>"`, `wait <ms>`, `wait-for "<label or #id>" [as <role>]` (waits up to 10 seconds for that exact label or id). Prefer `#id`s, they don't change with copy. Each step is checked (`✓`/`✗`), and a step that finds nothing lists what's on screen. A control inside an element that reads as one (a button in a card that is itself a button) is listed under the tree as `inside "<card>": button "<label>"`, and `tap` reaches it by its own label or `#id`. Use it to check what a tap or typing does (a toggle's value, a validation message, a button enabling) instead of adding a fixture per state. Needs the kit from `simless init` (kit 5).
+**Interacting:** `simless act <Fixture> <steps>` renders the fixture, runs the steps in order and prints the tree afterwards. Steps: `tap "<label or #id>"`, `type "<#id or label>" "<text>"` (focuses the field first), `swipe up|down|left|right [on "<label>"]`, `longpress "<label>"`, `wait <ms>`, `wait-for "<label or #id>" [as <role>]` (waits up to 10 seconds for that exact label or id). Prefer `#id`s, they don't change with copy. Each step is checked (`✓`/`✗`), and a step that finds nothing lists what's on screen. A control inside an element that reads as one (a button in a card that is itself a button) is listed under the tree as `inside "<card>": button "<label>"`, and `tap` reaches it by its own label or `#id`. Use it to check what a tap or typing does (a toggle's value, a validation message, a button enabling) instead of adding a fixture per state. In an app with SimlessKit it needs kit 5 (`simless init` updates it).
 
 `simless reload` hot-patches only the edited files plus the fixtures file. If a patch can't express a change (stored properties, function signatures, new types used elsewhere), it falls back to a full build automatically. Compiler errors point at your real `file:line`: fix them and re-run. `simless reload` with no arguments picks up every file edited since the last `simless up`.
 
