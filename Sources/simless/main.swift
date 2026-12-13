@@ -3,8 +3,6 @@
 
 import Foundation
 
-let version = "0.7.4"
-
 let usage = """
 simless: fast, headless, simulator-free SwiftUI checks for AI agents.
 
@@ -536,8 +534,6 @@ func cmdRender(_ args: Args) throws {
     try render(slot: slot, target: target, args: args, ws: ws)
 }
 
-/// SimlessKit version this simless needs for every feature (see `kitVersion` in the kit).
-let requiredKit = 5
 /// The kit each feature first needs (older kits keep working without it).
 let localeKit = 3, settleKit = 4, actKit = 5
 
