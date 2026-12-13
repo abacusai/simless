@@ -52,7 +52,7 @@ final class InitTests: XCTestCase {
     func testRemoveKitTakesOutTheKitAndTheHook() throws {
         let (removed, blocked) = try removeKit(root: root, config: config)
         XCTAssertEqual(blocked, [])
-        XCTAssertEqual(removed.count, 2, "\(removed)")
+        XCTAssertEqual(removed.count, 2, "\(removed)")  // no fixtures file here
         XCTAssertFalse(FileManager.default.fileExists(atPath: "\(root!)/\(config.kitFile)"))
         XCTAssertEqual(read("App/DemoApp.swift"), app.replacingOccurrences(of: """
                     #if DEBUG && os(iOS)
@@ -96,13 +96,13 @@ final class InitTests: XCTestCase {
 
     func testTheFixturesFileGoesUnderSimless() throws {
         let template = try String(contentsOfFile: "\(Paths.toolRoot)/Templates/SimlessFixtures.swift", encoding: .utf8)
-        let guarded = try XCTUnwrap(guardFixtures(template))
+        let guarded = try XCTUnwrap(try guardFixtures(template))
         XCTAssertEqual(guarded, template.replacingOccurrences(of: "#if DEBUG && os(iOS)", with: "#if SIMLESS"))
-        XCTAssertNil(guardFixtures(guarded))
+        XCTAssertNil(try guardFixtures(guarded))
         // A file in another form gets a guard of its own around the code.
         let plain = "// Mine.\nimport SwiftUI\n\nfunc simlessFixtures(_ r: SimlessRegistry) {}\n"
-        XCTAssertEqual(guardFixtures(plain), "// Mine.\n#if SIMLESS\nimport SwiftUI\n\nfunc simlessFixtures(_ r: SimlessRegistry) {}\n#endif\n")
-        XCTAssertNil(guardFixtures("// nothing yet\n"))
+        XCTAssertEqual(try guardFixtures(plain), "// Mine.\n#if SIMLESS\nimport SwiftUI\n\nfunc simlessFixtures(_ r: SimlessRegistry) {}\n#endif\n")
+        XCTAssertNil(try guardFixtures("// nothing yet\n"))
     }
 
     /// A kit the project lists by reference (no synchronized folder) stays:
@@ -121,5 +121,35 @@ final class InitTests: XCTestCase {
         let (removed, blocked) = try removeKit(root: root, config: config, listedInTarget: true)
         XCTAssertEqual(blocked, [])
         XCTAssertEqual(removed, ["removed the App hook from App/DemoApp.swift"])
+    }
+
+    /// Code that registers fixtures outside the fixtures file would stop compiling.
+    func testRemoveKitRefusesWhenTheRegistryIsUsedOutsideTheFixturesFile() throws {
+        try "#if DEBUG\nfunc more(_ r: SimlessRegistry) {}\n#endif\n".write(toFile: "\(root!)/App/More.swift", atomically: true, encoding: .utf8)
+        try "#if DEBUG && os(iOS)\nfunc simlessFixtures(_ r: SimlessRegistry) {}\n#endif\n".write(toFile: "\(root!)/\(config.fixturesFile)", atomically: true, encoding: .utf8)
+        let (removed, blocked) = try removeKit(root: root, config: config)
+        XCTAssertEqual(removed, [])
+        XCTAssertEqual(blocked.count, 1, "\(blocked)")
+        XCTAssertTrue(blocked[0].hasPrefix("App/More.swift:2: move it into"), blocked[0])
+    }
+
+    /// A fixtures file with an #else keeps its guard: the app may use that branch.
+    func testAFixturesFileWithAnElseIsLeftToTheUser() throws {
+        let text = "#if DEBUG && os(iOS)\nfunc simlessFixtures(_ r: SimlessRegistry) {}\n#else\nlet mock = 1\n#endif\n"
+        XCTAssertThrowsError(try guardFixtures(text))
+        try text.write(toFile: "\(root!)/\(config.fixturesFile)", atomically: true, encoding: .utf8)
+        let (removed, blocked) = try removeKit(root: root, config: config)
+        XCTAssertEqual(removed, [])
+        XCTAssertTrue(blocked.first?.contains("#else") == true, "\(blocked)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "\(root!)/\(config.kitFile)"))
+    }
+
+    func testRemoveKitGuardsTheFixturesFile() throws {
+        let template = try String(contentsOfFile: "\(Paths.toolRoot)/Templates/SimlessFixtures.swift", encoding: .utf8)
+        try template.write(toFile: "\(root!)/\(config.fixturesFile)", atomically: true, encoding: .utf8)
+        let (removed, blocked) = try removeKit(root: root, config: config)
+        XCTAssertEqual(blocked, [])
+        XCTAssertTrue(removed.last?.contains("no longer visible to the app's own builds") == true, "\(removed)")
+        XCTAssertTrue(read(config.fixturesFile)?.contains("#if SIMLESS\n") == true)
     }
 }

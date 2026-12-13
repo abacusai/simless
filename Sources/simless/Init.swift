@@ -44,7 +44,7 @@ typealias SimlessUse = (file: String, line: Int, text: Substring)
 /// Each line that names SimlessHost in the .swift files of `config.sourceDirs`,
 /// outside the kit file. It skips hidden folders and the folder of another app:
 /// one with its own `.simless.json`, or with an Xcode project other than `config.project`.
-func simlessUses(root: String, config: Config) -> [SimlessUse] {
+func simlessUses(root: String, config: Config, names: [String] = ["SimlessHost"], skipping: Set<String> = []) -> [SimlessUse] {
     let kit = "\(root)/\(config.kitFile)"
     let ownProject = "\(root)/\(config.project)"
     var uses: [SimlessUse] = []
@@ -61,10 +61,10 @@ func simlessUses(root: String, config: Config) -> [SimlessUse] {
                 if name.hasPrefix(".") || otherApp { e.skipDescendants() }
                 continue
             }
-            guard rel.hasSuffix(".swift"), path != kit,
-                  let text = try? String(contentsOfFile: path, encoding: .utf8), text.contains("SimlessHost") else { continue }
+            guard rel.hasSuffix(".swift"), path != kit, !skipping.contains(path),
+                  let text = try? String(contentsOfFile: path, encoding: .utf8), names.contains(where: text.contains) else { continue }
             let shown = dir == "." ? rel : "\(dir)/\(rel)"
-            for (i, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() where line.contains("SimlessHost") {
+            for (i, line) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() where names.contains(where: line.contains) {
                 uses.append((shown, i + 1, line))
             }
         }
@@ -82,14 +82,17 @@ func fixFor(_ use: SimlessUse) -> String {
 /// Removes SimlessKit.swift and the App hook, all of it or nothing: the kit
 /// when its first comment has the kit's line (`isSimlessKit`), the hook when its
 /// text is exactly what init wrote. When another use of SimlessHost would stay,
-/// it changes nothing and returns each use in `blocked`. Keeps the fixtures file.
+/// it changes nothing and returns each use in `blocked`. Puts the fixtures file under `#if SIMLESS`.
 /// `listedInTarget`: the kit is in no folder Xcode syncs, so the project lists
 /// it by reference, and deleting the file would break the build.
 func removeKit(root: String, config: Config, listedInTarget: Bool = false) throws -> (removed: [String], blocked: [String]) {
     let kit = "\(root)/\(config.kitFile)"
     let kitText = try? String(contentsOfFile: kit, encoding: .utf8)
     let uses = simlessUses(root: root, config: config)
-    guard kitText != nil || !uses.isEmpty else { return ([], []) }
+    // Code outside the fixtures file that registers fixtures stops compiling in the app too.
+    let registryUses = simlessUses(root: root, config: config, names: ["SimlessRegistry", "simlessFixtures"],
+                                   skipping: ["\(root)/\(config.fixturesFile)"])
+    guard kitText != nil || !uses.isEmpty || !registryUses.isEmpty else { return ([], []) }
 
     // Each file whose only use is a hook that `removeHook` takes out.
     var edits: [(file: String, text: String)] = []
@@ -97,6 +100,7 @@ func removeKit(root: String, config: Config, listedInTarget: Bool = false) throw
     if let kitText, !isSimlessKit(kitText) {
         blocked.append("\(config.kitFile): simless did not write it; delete it by hand if it is an older SimlessKit")
     }
+    blocked += registryUses.map { "\($0.file):\($0.line): move it into \(config.fixturesFile), the one file only simless compiles (SimlessRegistry is only in SimlessKit.swift and SimlessRuntime)" }
     if kitText != nil, listedInTarget {
         blocked.append("\(config.kitFile): the app target lists it by reference, so deleting the file would break the build. Remove it from the target in Xcode (or delete it there), then run `simless init --remove-kit` again for the App hook and the fixtures file")
     }
@@ -109,6 +113,12 @@ func removeKit(root: String, config: Config, listedInTarget: Bool = false) throw
             blocked += inFile.map { "\($0.file):\($0.line): \(fixFor($0))" }
         }
     }
+    // The fixtures file goes under #if SIMLESS: the app's builds no longer have SimlessRegistry.
+    let fixtures = "\(root)/\(config.fixturesFile)"
+    var guarded: String?
+    if let text = try? String(contentsOfFile: fixtures, encoding: .utf8) {
+        do { guarded = try guardFixtures(text) } catch { blocked.append("\(config.fixturesFile): \(error)") }
+    }
     if !blocked.isEmpty { return ([], blocked) }
 
     var removed: [String] = []
@@ -119,6 +129,10 @@ func removeKit(root: String, config: Config, listedInTarget: Bool = false) throw
     for edit in edits {
         try edit.text.write(toFile: "\(root)/\(edit.file)", atomically: true, encoding: .utf8)
         removed.append("removed the App hook from \(edit.file)")
+    }
+    if let guarded {
+        try guarded.write(toFile: fixtures, atomically: true, encoding: .utf8)
+        removed.append("put \(config.fixturesFile) under #if SIMLESS: only the dylibs simless compiles use it now, so its other declarations (mocks, helpers) are no longer visible to the app's own builds")
     }
     return (removed, [])
 }
@@ -142,13 +156,18 @@ func removeHook(from text: String) -> String? {
 /// uses SimlessRegistry, which only SimlessRuntime has), and the builds simless
 /// runs leave it out by name. The `#if DEBUG && os(iOS)` that init wrote
 /// around the whole file becomes `#if SIMLESS`; any other file gets one more.
-func guardFixtures(_ text: String) -> String? {
+/// A file with an `#else` stops it: the app's own builds may need that branch.
+func guardFixtures(_ text: String) throws -> String? {
     var lines = text.components(separatedBy: "\n")
     func isCode(_ line: String) -> Bool {
         let t = line.trimmingCharacters(in: .whitespaces)
         return !t.isEmpty && !t.hasPrefix("//")
     }
     guard let first = lines.firstIndex(where: isCode) else { return nil }
+    if lines.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("#else") || $0.trimmingCharacters(in: .whitespaces).hasPrefix("#elseif") }),
+       lines[first].trimmingCharacters(in: .whitespaces).range(of: #"^#if\s+SIMLESS\b"#, options: .regularExpression) == nil {
+        throw SimlessError("it has an #else or #elseif, whose code the app's own builds may use: put the code that registers fixtures under `#if SIMLESS` by hand, and move the rest out of the file")
+    }
     let directive = lines[first].trimmingCharacters(in: .whitespaces)
     if directive.range(of: #"^#if\s+SIMLESS\b"#, options: .regularExpression) != nil { return nil }
     let conditionals = lines.filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("#if") }.count

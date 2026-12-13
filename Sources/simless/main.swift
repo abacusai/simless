@@ -175,7 +175,7 @@ func cmdInit(_ args: Args) throws {
     switch try initKitAction(kitInApp: exists(kit), kit: args.flags.contains("--kit"), removeKit: args.flags.contains("--remove-kit")) {
     case .configOnly:
         print(configLine)
-        if let text = try? String(contentsOfFile: fixtures, encoding: .utf8), guardFixtures(text) != nil {
+        if let text = try? String(contentsOfFile: fixtures, encoding: .utf8), (try? guardFixtures(text)) != nil {
             print("note: \(config.fixturesFile) isn't under #if SIMLESS, so the app's own builds compile it and fail (SimlessRegistry is only in SimlessRuntime); `simless init --remove-kit` puts it there")
         }
         print("\nNext:\n\(kitless)")
@@ -186,18 +186,14 @@ func cmdInit(_ args: Args) throws {
             print(configLine)
             fflush(stdout)
             throw SimlessError("""
-                changed no app file: the app still uses SimlessHost, which only \(config.kitFile) defines. \
+                changed no app file: removing the kit would break the app's build. \
                 Fix each line below, then run `simless init --remove-kit` again.
                 \(blocked.map { "  " + $0 }.joined(separator: "\n"))
                 """)
         }
         print(configLine)
-        if removed.isEmpty { print("no \(config.kitFile) to remove") }
+        if removed.isEmpty { print("no SimlessKit to remove") }
         for line in removed { print(line) }
-        if let text = try? String(contentsOfFile: fixtures, encoding: .utf8), let guarded = guardFixtures(text) {
-            try guarded.write(toFile: fixtures, atomically: true, encoding: .utf8)
-            print("put \(config.fixturesFile) under #if SIMLESS: only the dylibs simless compiles use it now")
-        }
         print("note: `simless calibrate` needs the kit; `simless init --kit` adds it back")
         print("\nNext:\n\(kitless)")
         return
