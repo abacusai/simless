@@ -92,11 +92,15 @@ enum RuntimeBuild {
         return shortHash([dev, toolchains ?? "", "\(mtime(xcodeInfo))", "\(mtime(swiftc))"].joined(separator: "|"))
     }
 
-    /// The runtime's source files.
+    /// The runtime's source files, and SimlessKit's: the runtime serves renders
+    /// with the kit's code for an app that doesn't carry the kit.
     static func sources() -> [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: "\(Paths.toolRoot)/Runtime")) ?? [])
             .filter { $0.hasSuffix(".swift") || $0.hasSuffix(".c") || $0.hasSuffix(".m") }.sorted().map { "\(Paths.toolRoot)/Runtime/\($0)" }
+            + [kitSource]
     }
+
+    static var kitSource: String { "\(Paths.toolRoot)/Templates/SimlessKit.swift" }
 
     /// The folder of the runtime build for this simless, Xcode, Swift compiler
     /// and runtime sources, built or not.
@@ -132,6 +136,8 @@ enum RuntimeBuild {
             try Shell.check(["xcrun", "swiftc", "-emit-library", "-O", "-module-name", "SimlessRuntime",
                              "-emit-module", "-emit-module-path", "\(dir)/SimlessRuntime.swiftmodule",
                              "-target", "arm64-apple-ios\(iosTarget)", "-sdk", sdk, "-swift-version", "5",
+                             // The kit's `#if DEBUG && os(iOS)` holds, and its `#if SIMLESS_RUNTIME` parts are the runtime's.
+                             "-D", "DEBUG", "-D", "SIMLESS_RUNTIME",
                              "-Xlinker", "-undefined", "-Xlinker", "dynamic_lookup", "-framework", "IOKit", "-framework", "Security",
                              "-o", out + ".tmp"]
                             + sources.filter { $0.hasSuffix(".swift") } + objects, what: "build SimlessRuntime")
